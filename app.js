@@ -1,5 +1,8 @@
 import {days,metrics,labels,properties,current,stamp,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
 import {download,csv,xlsx} from './export.js';
+import {syncConfig} from './sync-config.js';
+import {createSync} from './sync.js';
+import {diaryData,sameValue} from './sync-merge.js';
 const $=q=>document.querySelector(q), view=$('#view'), modal=$('#modal'), status=$('#status');
 const escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button=(title,act,value='',cls='')=>`<button data-act="${act}" data-value="${escape(value)}" class="${cls}">${escape(title)}</button>`;
@@ -9,6 +12,7 @@ const dates=Array.from({length:28},(_,i)=>stamp(i));
 const now=new Date(),today=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
 let index=Math.max(0,dates.indexOf(today)),tab=0,editDay=index%7,filterBlock='',filterExercise='',compareA,compareB,comparison='prev';
 let state,db,offline=false,drag,editBaseline;
+let sync,syncStatus,pendingRedraw=false;
 const openBlocks=new Set(['Силовая часть']);
 const dateLabel=date=>new Date(date+'T12:00:00').toLocaleDateString('ru',{day:'numeric',month:'long'});
 const short=date=>date.slice(8)+'.'+date.slice(5,7);
@@ -18,6 +22,7 @@ const statusText=()=>{status.textContent='Сохранено на устройс
 function fail(error){status.textContent='Ошибка · '+error.message;console.error(error)}
 async function change(mutator,redraw=true){
  state=await transaction(db,s=>{mutator(s);return s});statusText();if(redraw)render();
+ sync?.schedule();
 }
 function editPlan(fn){return change(s=>{
  const before=current(s),plan=structuredClone(before);fn(plan);
@@ -69,16 +74,86 @@ function planView(){
 }
 function compare(){
  const last=state.versions.length-1,choices=state.versions.map((_,i)=>[i,version(i)]);
- const a=comparison==='base'?0:comparison==='prev'?Math.max(0,last-1):compareA??0,b=comparison==='custom'?compareB??last:last;
+ const a=comparison==='base'?0:comparison==='prev'?Math.max(0,last-1):Math.min(compareA??0,last),b=comparison==='custom'?Math.min(compareB??last,last):last;
  const diff=differences(state.versions[a].plan,state.versions[b].plan);
  return `<section class="card"><h2>Сравнение версий</h2><label>Что сравнить<select id="comparison">${options([['prev','Предыдущая и текущая версии'],['base','Исходная и текущая версии'],['custom','Выбрать версии']],comparison)}</select></label>${comparison==='custom'?`<div class="fields"><label>Из версии<select id="compareA">${options(choices,a)}</select></label><label>С версией<select id="compareB">${options(choices,b)}</select></label></div>`:''}<p>${version(a)} → ${version(b)}</p><hr>${diff.map(line=>`<p>${escape(line)}</p>`).join('')||'Изменений нет.'}</section>`;
 }
 function journal(){return `<section class="card"><h2>Журнал изменений</h2>${state.versions.map((v,i)=>`<article><h3>${version(i)} · ${new Date(v.time).toLocaleString('ru')}</h3>${i?differences(state.versions[i-1].plan,v.plan).map(l=>`<p>${escape(l)}</p>`).join(''):'Исходная программа'}</article>`).reverse().join('')}</section>`}
 function render(){
+ pendingRedraw=false;
  $('nav').innerHTML=tabs.map((t,i)=>`<button data-act="tab" data-value="${i}" aria-current="${i===tab}">${['▦','⌁','▤','◫','◴'][i]} ${t}</button>`).join('');
  view.innerHTML=[workout,progress,planView,compare,journal][tab]();
 }
 function show(html){$('#dialogBody').innerHTML=html;if(!modal.open)modal.showModal()}
+function cloudState(updated){
+ const changed=!sameValue(diaryData(state),diaryData(updated));
+ state=updated;
+ if(!changed)return;
+ if(view.contains(document.activeElement)&&document.activeElement.matches('input,textarea')){
+  pendingRedraw=true;
+ }else render();
+}
+view.addEventListener('focusout',()=>setTimeout(()=>{
+ if(pendingRedraw&&!view.contains(document.activeElement))render();
+}));
+
+function describeConflict({path,here,there}){
+ const [section,record,part,set,field]=path;
+ if(section==='entries'){
+  const [date,id]=record.split('|');
+  const name=state.entries[record]?.snapshot.name||current(state).find(item=>item.id===id)?.name||id;
+  const suffix=part==='sets'&&set!==undefined?' · Подход '+(Number(set)+1)+(field?' · '+labels[field]:''):'';
+  return date+' · '+name+suffix+(part==='done'?' · Выполнено':'');
+ }
+ return {
+  versions:'План и журнал версий',refs:'Справочные результаты',settings:'Настройки',handstandMeasurements:'Замеры стойки'
+ }[section] || JSON.stringify([here,there]);
+}
+function conflictValue(value){
+ if(value===undefined||value==='')return 'Пусто';
+ if(typeof value==='boolean')return value?'Да':'Нет';
+ if(typeof value!=='object')return value;
+ return JSON.stringify(value,null,2);
+}
+function showSync(){
+ const {email,message,conflicts}=syncStatus;
+ let body='<p id="syncMessage" role="status">'+escape(message)+'</p>';
+ if(!email){
+  body+='<p>После входа дневник будет сохранён в вашем облачном хранилище.</p><form id="syncLogin"><label>Электронная почта<input type="email" name="email" autocomplete="username" required></label><label>Пароль<input type="password" name="password" autocomplete="current-password" required></label><button class="primary">Войти</button></form>';
+ }else{
+  body+='<p>'+escape(email)+'</p>';
+  if(conflicts.length){
+   body+='<form id="syncConflicts">'+conflicts.map((item,i)=>`<fieldset><legend>${escape(describeConflict(item))}</legend><details><summary>На этом устройстве</summary><pre>${escape(conflictValue(item.here))}</pre></details><details><summary>В облаке</summary><pre>${escape(conflictValue(item.there))}</pre></details><label>Оставить<select name="choice${i}" required>${options([['','Выберите'],['local','На этом устройстве'],['cloud','В облаке']],'')}</select></label></fieldset>`).join('')+'<button class="primary">Сохранить выбор</button></form>';
+  }else{
+   body+='<div class="actions">'+button('Синхронизировать сейчас','syncNow')+button('Выйти','syncOut')+'</div>';
+  }
+ }
+ show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+'</section>');
+}
+function cloudStatus(next){
+ const previous=syncStatus;
+ syncStatus=next;
+ const control=$('#syncControl');
+ control.textContent=next.kind==='conflict'?'Разрешить расхождения':'Синхронизация';
+ $('#syncNotice').textContent=next.message;
+ if(!$('#syncPanel')||!modal.open)return;
+ if(previous?.email!==next.email||!sameValue(previous?.conflicts,next.conflicts))showSync();
+ else $('#syncMessage').textContent=next.message;
+}
+document.addEventListener('submit',async ev=>{
+ const form=ev.target;
+ if(!['syncLogin','syncConflicts'].includes(form.id))return;
+ ev.preventDefault();
+ const data=new FormData(form);
+ const submit=form.querySelector('button');
+ submit.disabled=true;
+ try{
+  if(form.id==='syncLogin')await sync.signIn(data.get('email').trim(),data.get('password'));
+  else await sync.run(syncStatus.conflicts.map((item,i)=>({...item,side:data.get('choice'+i)})));
+ }catch(error){
+  $('#syncMessage').textContent=error.status===400||error.status===401?'Проверьте почту и пароль.':error.message;
+ }finally{submit.disabled=false}
+});
 function editor(item){
  editBaseline=structuredClone(item);
  show(`<form id="editor"><h2>${item.id?'Редактирование':'Новое упражнение'}</h2><label>Название<input name="name" required value="${escape(item.name)}"></label><label>Тренировочный блок<select name="block">${options(blocks.map(b=>[b,b]),item.block)}</select></label>${['sets','goal','seconds'].map(k=>`<label>${properties[k]}<input name="${k}" ${k==='sets'?'type="number" min="1" max="99"':''} value="${escape(item[k])}"></label>`).join('')}${['technique','feeling'].map(k=>`<label>${properties[k]}<textarea name="${k}">${escape(item[k])}</textarea></label>`).join('')}<label><input name="active" type="checkbox" ${item.active?'checked':''}> Включено в программу</label><button class="primary">Сохранить</button></form>`);
@@ -120,8 +195,10 @@ document.addEventListener('change',async e=>{try{
  if(el.id==='restore'){
   if(!el.files.length)return;
   const data=JSON.parse(await el.files[0].text());if(!validBackup(data))throw Error('Файл не является резервной копией этого цикла.');
-  if(!confirm('Заменить дневник на этом устройстве данными резервной копии?'))return;
-  state=await transaction(db,()=>data);compareA=compareB=undefined;comparison='prev';filterBlock=filterExercise='';modal.close();render();statusText();return;
+  const question=syncStatus?.email?'Заменить дневник резервной копией и применить изменения при синхронизации?':'Заменить дневник на этом устройстве данными резервной копии?';
+  if(!confirm(question))return;
+  state=await transaction(db,s=>({...diaryData(data),sync:s.sync}));
+  compareA=compareB=undefined;comparison='prev';filterBlock=filterExercise='';modal.close();render();statusText();sync?.schedule();return;
  }
  switch(el.id){
  case 'week':index=Number(v)*7+index%7;break;
@@ -134,7 +211,7 @@ document.addEventListener('change',async e=>{try{
  }render()
  }catch(err){fail(err);if(modal.open)alert(err.message)}});
 $('#close').onclick=()=>modal.close();
-$('#backup').onclick=()=>show(`<h2>Скачать таблицу</h2><div class="actions">${button('Excel (.xlsx)','xlsx')}${button('CSV','csv')}${button('Резервная копия JSON','json')}</div><hr><label>Восстановить из копии JSON<input type="file" id="restore" accept=".json,application/json"></label>`);
+$('#backup').onclick=()=>show(`<h2>Скачать таблицу</h2><div class="actions">${button('Excel (.xlsx)','xlsx')}${button('CSV','csv')}${button('Резервная копия JSON','json')}${sync?button('Синхронизация','syncOpen'):''}</div><hr><label>Восстановить из копии JSON<input type="file" id="restore" accept=".json,application/json"></label>`);
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;
  const {act,value}=b.dataset;
  try{switch(act){
@@ -148,7 +225,10 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  case 'set':await record(value,(entry,item)=>{while(entry.sets.length<Math.max(1,Number(item.sets)))entry.sets.push({});entry.sets.push({})});return;
  case 'remove':if(confirm('Удалить упражнение из плана? Записанные результаты сохранятся.'))await editPlan(p=>{const i=p.findIndex(e=>e.id===value);if(i>=0)p.splice(i,1)});return;
  case 'up':case 'down':{const list=current(state).filter(e=>e.day===editDay),i=list.findIndex(e=>e.id===value);await reorder(value,list[i+(act==='up'?-1:1)].id);return}
- case 'xlsx':case 'csv':case 'json':{const fresh=await transaction(db);download(act==='xlsx'?xlsx(fresh):act==='csv'?csv(fresh):JSON.stringify(fresh,null,2),act);return}
+ case 'syncOpen':showSync();return;
+ case 'syncNow':await sync.run();return;
+ case 'syncOut':await sync.signOut();return;
+ case 'xlsx':case 'csv':case 'json':{const fresh=await transaction(db);download(act==='xlsx'?xlsx(fresh):act==='csv'?csv(fresh):JSON.stringify(diaryData(fresh),null,2),act);return}
  }render()}catch(err){fail(err)}
 });
 async function start(){
@@ -159,6 +239,11 @@ async function start(){
   state=await transaction(db,s=>s||initial(seed));
  }
  render();statusText();
+ if(syncConfig){
+  status.insertAdjacentHTML('afterend','<section class="actions"><button id="syncControl" data-act="syncOpen">Синхронизация</button><span id="syncNotice" class="muted" role="status"></span></section>');
+  sync=createSync(syncConfig,db,{onState:cloudState,onStatus:cloudStatus});
+  sync.start();
+ }
  if('serviceWorker' in navigator){await navigator.serviceWorker.register('./sw.js');await navigator.serviceWorker.ready;offline=true;statusText()}
 }
 start().catch(fail);
