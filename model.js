@@ -1,0 +1,57 @@
+export const days='Понедельник Вторник Среда Четверг Пятница Суббота Воскресенье'.split(' ');
+export const metrics={
+ 'Разминка':[], 'Стойка на руках':['attempts','hold','practice'], 'Силовая часть':['reps','load'],
+ 'Компрессия':['reps','height'], 'Кардио':['minutes','distance','reps']
+};
+export const labels={attempts:'Попытки',hold:'Лучшее удержание, с',practice:'Практика, мин',reps:'Повторения',load:'Вес, кг',height:'Высота опоры, см',minutes:'Время, мин',distance:'Расстояние, км'};
+export const properties={name:'Название',block:'Блок',sets:'Подходы',goal:'Повторения или цель',seconds:'Время работы, с',technique:'Техника',feeling:'Ощущения',active:'Включено'};
+export const stamp=i=>new Date(Date.UTC(2026,11,7+i)).toISOString().slice(0,10);
+export const filled=set=>Object.values(set).some(v=>v!=='' && v!=null);
+export const current=s=>s.versions.at(-1).plan;
+export function initial({plan=[],refs=[]}={}) {
+ return {format:'trenirovki-1',cycle:[stamp(0),stamp(27)],versions:[{time:new Date().toISOString(),plan}],refs,entries:{},settings:{},handstandMeasurements:[]};
+}
+export function history(s,id,date){
+ const lower=new Date(Date.parse(date)-14*86400000).toISOString().slice(0,10);
+ const name=s.versions.flatMap(v=>v.plan).find(e=>e.id===id)?.name;
+ const originals=s.versions[0].plan.filter(e=>e.name===name).map(e=>e.id);
+ return [...s.refs,...Object.values(s.entries).filter(e=>e.done||e.sets.some(filled))]
+ .filter(e=>(e.id===id||originals.includes(e.id))&&e.date>=lower&&e.date<date).sort((a,b)=>a.date.localeCompare(b.date));
+}
+export function differences(before,after){
+ const result=[];
+ for(const item of before)if(!after.some(e=>e.id===item.id))result.push(days[item.day]+' · '+item.name+' · Удалено');
+ for(const item of after){
+  const was=before.find(e=>e.id===item.id), prefix=days[item.day]+' · '+item.name+' · ';
+  if(!was){result.push(prefix+'Добавлено');continue}
+  for(const [key,label] of Object.entries(properties))if(was[key]!==item[key]){
+   const display=v=>typeof v==='boolean'?(v?'Да':'Нет'):(v||'—');
+   result.push(prefix+label+' · '+display(was[key])+' → '+display(item[key]));
+  }
+  const pos=(list)=>list.filter(e=>e.day===item.day).findIndex(e=>e.id===item.id)+1;
+  if(pos(before)!==pos(after))result.push(prefix+'Порядок · '+pos(before)+' → '+pos(after));
+ }
+ return result;
+}
+const isObject=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const validSet=s=>isObject(s)&&Object.entries(s).every(([k,v])=>Object.hasOwn(labels,k)&&typeof v==='string');
+const validItem=e=>isObject(e)&&typeof e.id==='string'&&/^[\w-]+$/.test(e.id)&&Number.isInteger(e.day)&&e.day>=0&&e.day<7&&Object.hasOwn(metrics,e.block)&&typeof e.active==='boolean'&&Object.keys(properties).filter(k=>k!=='active').every(k=>typeof e[k]==='string')&&(!e.sets||/^\d{1,2}$/.test(e.sets));
+export function validBackup(s){
+ return isObject(s)&&s.format==='trenirovki-1'&&JSON.stringify(s.cycle)===JSON.stringify([stamp(0),stamp(27)])&&Array.isArray(s.versions)&&s.versions.length>0&&s.versions.every(v=>Number.isFinite(Date.parse(v.time))&&Array.isArray(v.plan)&&v.plan.every(validItem)&&new Set(v.plan.map(e=>e.id)).size===v.plan.length)&&Array.isArray(s.refs)&&s.refs.every(r=>typeof r.date==='string'&&[2,3].includes(r.week)&&typeof r.id==='string'&&Array.isArray(r.sets)&&r.sets.every(validSet))&&isObject(s.entries)&&Object.entries(s.entries).every(([key,e])=>key===e.date+'|'+e.id&&e.date>=stamp(0)&&e.date<=stamp(27)&&validItem(e.snapshot)&&e.id===e.snapshot.id&&typeof e.done==='boolean'&&Array.isArray(e.sets)&&e.sets.every(validSet))&&isObject(s.settings)&&Array.isArray(s.handstandMeasurements);
+}
+export function database(){
+ return new Promise((resolve,reject)=>{
+  const req=indexedDB.open('trenirovki-v01',1);
+  req.onupgradeneeded=()=>req.result.createObjectStore('journal');
+  req.onerror=()=>reject(req.error);req.onsuccess=()=>resolve(req.result);
+ });
+}
+export function transaction(db,edit){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('journal',edit?'readwrite':'readonly'),store=tx.objectStore('journal');
+  let result,error;
+  const get=store.get('state');
+  get.onsuccess=()=>{try{result=edit?edit(get.result):get.result;if(edit)store.put(result,'state')}catch(e){error=e;tx.abort()}};
+  tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(error||tx.error);tx.onerror=()=>reject(tx.error);
+ });
+}
