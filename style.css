@@ -256,3 +256,38 @@ article[data-entry] h3:focus{outline:none}
  .chart-readout{margin:12px 0 0}
  .chart-value{font-size:12px}
 }
+/* Personal bests and comparable sessions */
+.progress-pages{margin:0 0 14px;background:#eeeae0}
+.progress-pages button{min-height:40px}
+.progress-pages button.active{box-shadow:0 1px 5px #47350d1c;color:#503904}
+.book-intro{background:linear-gradient(112deg,#fff1ce,#fffdf6);border-color:#e8dbb8}
+.book-intro h3{font-size:22px}
+.record-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr));gap:14px;align-items:start}
+.record-grid .record-card{margin:0;min-width:0;font-variant-numeric:tabular-nums}
+.record-card .kicker{margin:0 0 4px}
+.record-card h3{font-size:21px;line-height:1.2}
+.record-line{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font-size:14px}
+.record-badge{border-radius:8px;padding:4px 8px;font-size:12px;color:#625b4b;text-align:center;background:#f4f2ec;line-height:1.3;flex:none}
+[data-status=record] .record-badge{background:#e2f4e9;color:#155a39;font-weight:650}
+[data-status=tie] .record-badge{background:#fdf1cc;color:#785409}
+.record-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.result-link{width:100%;margin-top:12px;text-align:left;background:#faf9f5;padding:12px;border-radius:12px}
+.result-link span,.result-link small{display:block;color:#68604e;font-size:13px;font-weight:450}
+.result-link b{display:block;font-size:clamp(17px,3vw,23px);line-height:1.2;letter-spacing:-.03em;margin:6px 0}
+[data-status=record] .result-link:last-child{background:#edf8f1;border-color:#cfe6d6;color:#195a3b}
+.record-card button.result-link:hover{border-color:#ba892a}
+.change-readout{margin:10px 0 0;font-size:14px}
+.best-link{padding:6px 0;text-align:left;color:#77530d;border:none;font-size:14px;min-height:36px;margin-top:4px}
+.other-records{margin:12px 0 0;border:none;border-top:1px solid var(--line);border-radius:0}
+.other-records summary{font-size:14px;padding:12px 0 0;color:#795608}
+.other-records[open] summary{padding-bottom:4px}
+@media(min-width:900px){.progress-pages{max-width:380px}}
+@media(max-width:600px){
+ .record-card h3{font-size:19px}
+ .record-line>.row>strong{font-size:13px}
+ .result-link{padding:10px 8px}
+ .record-badge{font-size:11px;padding:5px 6px}
+ .record-pair .result-link small,.result-link span{font-size:12px}
+ .book-intro p{font-size:14px}
+ .progress-pages button{min-height:34px}
+}

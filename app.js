@@ -1,4 +1,4 @@
-import {analytics,measures} from './analytics.js';
+import {analytics,measures,personalRecords} from './analytics.js';
 import {checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
 import {download,report} from './export.js';
 import {syncConfig} from './sync-config.js';
@@ -342,6 +342,57 @@ function comparisonTable(data){
  <p class="muted">Δ — вторая неделя минус первая. Прочерк означает отсутствие данных.</p>
  ${[a,b].some(w=>w.end>=today)?'<p class="chart-key">В сравнении есть незавершённая неделя. Итоги учитывают только внесённые записи.</p>':''}</section>`;
 }
+let progressPage='graphs';
+const fullDate=date=>date.split('-').reverse().join('.');
+function recordTitle({kind,condition,interval}){
+ const value=num(condition);
+ switch(kind){
+  case 'load':return 'Максимальный рабочий вес';
+  case 'hold':return 'Лучшее удержание';
+  case 'distance':return 'Интервал '+interval+' · '+(condition==null?'время не указано':value+' мин');
+  case 'reps':return 'Повторения · '+(condition==null?'вес не указан':value+' кг');
+  case 'compression':return 'Повторения · '+(condition==null?'высота не указана':'опора '+value+' см');
+ }
+}
+function recordValue(point,kind){
+ if(!point)return '—';
+ return num(point.value)+' '+(kind==='compression'?'повт.':measures[kind][1])+(kind==='load'?' × '+num(point.reps):'');
+}
+function recordDiff(record){
+ const {previous,last,kind}=record;
+ if(!previous)return '';
+ if(kind==='load'&&last.value===previous.value)return delta(previous.reps,last.reps)+' повт.';
+ return delta(previous.value,last.value)+' '+(kind==='compression'?'повт.':measures[kind][1]);
+}
+function resultLink(point,kind,caption){
+ return `<button type="button" class="result-link" data-act="resultDay" data-value="${point.date}" data-entry-id="${escape(point.id)}">
+ <span>${caption}</span><b>${recordValue(point,kind)}</b><small>${fullDate(point.date)} ↗</small></button>`;
+}
+function recordLine(record){
+ const {status,kind,best,last,previous}=record;
+ const badge={record:'Новый рекорд',tie:'Повтор рекорда',below:'Ниже рекорда',first:'Первая запись'}[status];
+ return `<div class="record-line" data-status="${status}">
+ <div class="row"><strong>${recordTitle(record)}</strong><small class="record-badge">${badge}</small></div>
+ ${previous?`<div class="record-pair">${resultLink(previous,kind,'Прошлый раз')}${resultLink(last,kind,'Последний раз')}</div>
+ <div class="row change-readout"><span>Изменение</span><strong>${recordDiff(record)}</strong></div>`:resultLink(last,kind,'Результат')}
+ ${best!==last?`<button class="best-link" type="button" data-act="resultDay" data-value="${best.date}" data-entry-id="${escape(best.id)}">Рекорд · ${recordValue(best,kind)} · ${fullDate(best.date)} ↗</button>`:''}
+ </div>`;
+}
+function recordsView(){
+ const groups=personalRecords(state,dates[0],dates.at(-1),filterBlock,filterExercise);
+ const count=groups.filter(g=>g.items.some(r=>r.status==='record')).length;
+ const cards=groups.map(group=>{
+  const [main,...rest]=group.items;
+  return `<section class="card record-card"><small class="kicker">${escape(group.item.block)}</small>
+   <div class="row"><h3>${escape(group.item.name)}</h3>${button('График','recordGraph',group.key,'trend-link')}</div>
+   ${recordLine(main)}
+   ${rest.length?`<details class="other-records"><summary>Другие результаты <span>${rest.length}</span></summary>${rest.map(recordLine).join('')}</details>`:''}</section>`;
+ }).join('');
+ return `<section class="card book-intro"><h3>Личные рекорды</h3>
+ ${groups.length?`<p>Упражнений с новым рекордом · <b>${count}</b></p>`:'<p>Пока нет подходящих результатов. Запишите повторения, удержание или дистанцию.</p>'}
+ <p class="muted">Сравниваем лучшие подходы за день с учётом прошлых циклов. Нажмите на дату, чтобы открыть запись.</p>
+ </section><div class="record-grid">${cards}</div>`;
+}
 function progress(){
  const data=analytics(state,dates,planNow(),filterBlock,filterExercise);
  if(!data.selected)filterExercise='';
@@ -354,12 +405,15 @@ function progress(){
  <label>Блок<select id="filterBlock">${options([['','Все блоки'],...blocks.slice(1).map(b=>[b,b])],filterBlock)}</select></label>
  <label>Упражнение<select id="filterExercise">${options([['','Все упражнения'],...choices],filterExercise)}</select></label></div>
  <div class="stats">${counts.map(([n,s])=>`<div><b>${n}</b>${s}</div>`).join('')}</div></section>`;
+ const modes=`<div class="period-switch progress-pages" role="group" aria-label="Вид прогресса">
+ ${[['graphs','Графики'],['records','Рекорды']].map(([value,label])=>`<button data-act="progressPage" data-value="${value}" aria-pressed="${progressPage===value}" class="${progressPage===value?'active':''}">${label}</button>`).join('')}</div>`;
+ if(progressPage==='records')return filters+modes+recordsView();
  const journal=data.days.slice().reverse().map(({date,entries})=>
  `<div class="row group"><strong>${days[dates.indexOf(date)%7]}, ${dateLabel(date)}</strong>${button('Открыть день','jump',date)}</div>`+
  entries.map(e=>`<article><small>${escape(e.snapshot.block)}</small><h3>${escape(e.snapshot.name)}</h3>
  ${e.sets.map((set,i)=>filled(set)?`<p>Подход ${i+1} · ${setText(set)}</p>`:'').join('')}
  ${e.done?'Выполнено':''}<p>${escape(e.note)}</p></article>`).join('')).join('');
- return filters+`<div class="analytics">${chart(data)}${comparisonTable(data)}</div>
+ return filters+modes+`<div class="analytics">${chart(data)}${comparisonTable(data)}</div>
  <section class="card log"><h3>Дневник</h3>${journal||'<p class="muted">Записей пока нет.</p>'}</section>`;
 }
 function planView(){
@@ -663,6 +717,28 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  case 'tab':
   if(tab===0&&[2,3].includes(Number(value)))editDay=index%7;
   tab=Number(value);render();window.scrollTo(0,0);return;
+ case 'progressPage':progressPage=value;render();return;
+ case 'recordGraph':{
+  filterExercise=value;
+  filterBlock='';
+  resolution='day';measure='';progressPage='graphs';filtersExpanded=false;
+  weekA=weekB=undefined;
+  render();window.scrollTo(0,0);return;
+ }
+ case 'resultDay':{
+  const c=cycles(state).find(c=>c.start<=value&&value<=c.end);
+  const target=state.entries[key(value,b.dataset.entryId)];
+  if(!c||!target)return;
+  if(!dates.includes(value))selectCycle(c.start);
+  openBlocks.add(target.snapshot.block);
+  tab=0;index=dates.indexOf(value);render();
+  const article=view.querySelector(`article[data-entry="${target.id}"]`);
+  if(article){
+   article.closest('details').open=true;
+   article.scrollIntoView({block:'start'});
+  }else window.scrollTo(0,0);
+  return;
+ }
  case 'toggleFilters':{
   filtersExpanded=!filtersExpanded;
   b.setAttribute('aria-expanded',String(filtersExpanded));
@@ -671,7 +747,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
   return;
  }
  case 'trend':{
-  filtersExpanded=false;
+  progressPage='graphs';filtersExpanded=false;
   const e=dayItems().find(item=>item.id===value);
   if(!e)return;
   const item=state.entries[key(dates[index],value)]?.snapshot||e;
