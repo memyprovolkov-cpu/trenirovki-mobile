@@ -1,5 +1,6 @@
+import {parseProposal,applyProposal} from './exchange.js';
 import {analytics,measures,personalRecords} from './analytics.js';
-import {checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
+import {removeExtraSet,checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
 import {download,report} from './export.js';
 import {syncConfig} from './sync-config.js';
 import {createSync} from './sync.js';
@@ -98,13 +99,100 @@ function cardEditor(item){
 function targetFields(e){
  return ['sets','goal','seconds'].map(k=>`<label>${properties[k]}<input name="${k}" ${k==='sets'?'type="number" min="1" max="99"':''} value="${escape(e[k])}"></label>`).join('');
 }
+const systemDark=matchMedia('(prefers-color-scheme: dark)');
+function setTheme(mode,save=false){
+ if(!['auto','light','dark'].includes(mode))mode='auto';
+ const dark=mode==='auto'?systemDark.matches:mode==='dark';
+ document.documentElement.dataset.theme=mode;
+ document.documentElement.dataset.palette=dark?'dark':'light';
+ document.querySelector('meta[name=theme-color]').content=dark?'#191c21':'#ffffff';
+ if(save)try{localStorage.setItem('training.theme',mode)}catch{}
+}
+function themeDialog(){
+ const modes=[['auto','Как на устройстве'],['light','Светлая'],['dark','Тёмная']];
+ show(`<h2>Оформление</h2><p class="muted">Тема сохраняется на этом устройстве.</p>
+ <div class="theme-options">${modes.map(([value,title])=>`<button data-act="setTheme" data-value="${value}" aria-pressed="${document.documentElement.dataset.theme===value}">
+ <span class="swatch ${value}"></span>${title}</button>`).join('')}</div>`);
+}
+setTheme(document.documentElement.dataset.theme);
+systemDark.addEventListener('change',()=>setTheme(document.documentElement.dataset.theme));
+window.addEventListener('storage',e=>{if(e.key==='training.theme')setTheme(e.newValue)});
+let proposal=null;
+function exchangeTabs(incoming){
+ return `<div class="period-switch exchange-tabs" aria-label="Обмен с ChatGPT">
+ ${button('В ChatGPT','outgoing','',incoming?'':'active')}${button('Из ChatGPT','incoming','',incoming?'active':'')}</div>`;
+}
+function importPanel(text=''){
+ proposal=null;
+ const c=active();
+ show(`<h2>Обмен с ChatGPT</h2>${exchangeTabs(true)}
+ <p class="muted">${period(c)} · ${version(c.versions.length-1)}</p>
+ <p>Загрузите файл ответа или вставьте JSON из чата. Сначала вы увидите список изменений.</p>
+ <label>Файл с изменениями<input id="proposalFile" type="file" accept=".json,.txt,application/json,text/plain"></label>
+ <label>Ответ ChatGPT<textarea id="proposalText" placeholder="Вставьте JSON" spellcheck="false" maxlength="262144">${escape(text)}</textarea></label>
+ <p id="proposalError" role="alert"></p>
+ ${button('Проверить изменения','checkProposal','','primary')}
+ <p class="muted">Меняется только план выбранного цикла. Результаты и заметки тренировок сохранятся.</p>`);
+}
+function changeLine(edit){
+ const {old,item,action,from,to}=edit;
+ const row=item||old;
+ const display=v=>typeof v==='boolean'?(v?'Да':'Нет'):escape(v||'—');
+ let details='';
+ if(!old||!item){
+  details=`<p>${escape(row.block)} · ${summary(row)||'без цели'}${row.active?'':' · Отключено'}</p>${row.technique?`<p>${escape(row.technique)}</p>`:''}`;
+ }else{
+  for(const [k,label] of Object.entries(properties))if(old[k]!==item[k])
+   details+=`<p>${label} · ${display(old[k])} → <b>${display(item[k])}</b></p>`;
+  if(old.day!==item.day||from!==to)details+=`<p>${days[old.day]} № ${from} → ${days[item.day]} № ${to}</p>`;
+ }
+ return `<article class="change-line"><small class="kicker">${action} · ${days[row.day]} № ${to??from}</small><h3>${escape(row.name)}</h3>${details}</article>`;
+}
+function previewProposal(){
+ const text=$('#proposalText').value;
+ let draft;
+ try{draft=parseProposal(text,active())}
+ catch(error){$('#proposalError').textContent=error.message;return}
+ proposal={...draft,text};
+ show(`<h2>Проверка изменений</h2><p>${period(active())} · ${version(draft.version-1)} → ${version(draft.version)}</p>
+ <p class="muted">Изменений · ${draft.changes.length}. Проверьте каждое перед применением. Записи тренировок сохранятся.</p>
+ <div class="changes">${draft.changes.map(changeLine).join('')}</div><p id="proposalError" role="alert"></p>
+ <div class="actions">${button('Назад','editProposal')}${button('Применить к плану','applyProposal','','primary')}</div>`);
+}
+async function commitProposal(control){
+ if(!proposal)return;
+ const draft=proposal;
+ control.disabled=true;
+ try{
+  await change(s=>applyProposal(s,draft),false);
+  if(selected!==draft.cycle)selectCycle(draft.cycle);
+  editDay=(draft.changes[0].item||draft.changes[0].old).day;
+  tab=2;render();modal.close();window.scrollTo(0,0);
+ }catch(error){
+  if($('#proposalError'))$('#proposalError').textContent=error.message;
+  else fail(error);
+ }finally{control.disabled=false}
+}
+async function undoProposal(){
+ const before=active(),length=before.versions.length;
+ if(length<2||before.versions.at(-1).source!=='chatgpt')return;
+ if(!confirm(`Вернуть план ${version(length-2)}? История версий и результаты сохранятся.`))return;
+ await change(s=>{
+  const c=cycles(s).find(c=>c.start===before.start);
+  if(!c||length!==c.versions.length||!sameValue(c.versions.at(-1),before.versions.at(-1)))throw Error('План изменился. Откройте его заново.');
+  c.versions.push({time:new Date().toISOString(),plan:structuredClone(c.versions.at(-2).plan),source:'undo'});
+ });
+}
 function exportPanel(){
  const c=active(), min=state.cycle[0],max=cycles(state).at(-1).end;
  const dateInput=(id,title,d)=>`<label>${title}<input type="date" id="${id}" min="${min}" max="${max}" value="${d}"></label>`;
- show(`<h2>Отчёт для ChatGPT</h2><p class="muted">План, подходы и динамика. Проверьте текст перед отправкой. Приложение ничего не отправляет в ChatGPT.</p>
+ show(`<h2>Обмен с ChatGPT</h2>${exchangeTabs(false)}<p>Скопируйте отчёт в чат или прикрепите TXT. Обсудите правки и попросите JSON для приложения. Его можно открыть во вкладке «Из ChatGPT».</p>
+ <p class="muted">Проверьте текст перед отправкой. Передача происходит вручную.</p>
  <div class="actions">${button('Неделя','range','week')}${button('Цикл','range','cycle')}${button('Всё время','range','all')}</div>
  <div class="fields">${dateInput('from','С',c.start)}${dateInput('to','По',c.end)}</div>
  <label><input id="includeNotes" type="checkbox"> Включить технику, ощущения и заметки</label>
+ <label><input id="includeExchange" type="checkbox" checked> Включить инструкцию для изменения плана</label>
+ <p id="exchangeHint" class="muted"></p>
  <textarea readonly aria-label="Предпросмотр" id="preview"></textarea>
  <div class="actions">${button('Скопировать','copy','','primary')}<a role="button" class="save" id="reportFile" download>Скачать .txt</a></div>
  <p id="result" role="status"></p><hr>
@@ -115,7 +203,11 @@ function exportPanel(){
 }
 function preview(){
  const box=$('#preview'),result=$('#result');
- try{box.value=report(state,$('#from').value,$('#to').value,$('#includeNotes').checked);result.textContent=''}
+ const from=$('#from').value,to=$('#to').value;
+ const one=cycles(state).filter(c=>c.start<=to&&c.end>=from);
+ const shared=$('#includeExchange').checked;
+ $('#exchangeHint').textContent=!shared?'':one.length!==1?'Для обратного импорта выберите даты одного цикла. В этот отчёт попадут только данные.': 'Включён весь план цикла, в том числе отключённые упражнения.';
+ try{box.value=report(state,from,to,$('#includeNotes').checked,shared);result.textContent=''}
  catch(err){box.value='';result.textContent=err.message}
  $('[data-act=copy]').disabled=!box.value;
  const a=$('#reportFile');
@@ -155,6 +247,38 @@ function advance(id){
 function nextLabel(id){
  return nextExercise(id)?'К следующему упражнению ↓':'Все упражнения выполнены ✓';
 }
+let undoSet;
+function clearUndo(){
+ undoSet=undefined;
+ $('#undoNotice').hidden=true;
+}
+async function deleteSet(control,i){
+ const id=control.closest('[data-entry]').dataset.entry,date=dates[index];
+ const k=key(date,id),item=dayItems().find(e=>e.id===id);
+ const snapshot=structuredClone((await transaction(db)).entries[k]);
+ if(!snapshot?.sets[i]||!sameValue(snapshot,state.entries[k]))throw Error('Данные изменились. Откройте тренировку заново.');
+ if((filled(snapshot.sets[i])||snapshot.checked?.[i])&&!confirm(`Удалить подход ${i+1} в «${item.name}» вместе с записанным результатом?`))return;
+ let after;
+ await change(s=>{
+  if(!sameValue(s.entries[k],snapshot))throw Error('Подход изменился. Откройте тренировку заново.');
+  removeExtraSet(s.entries[k],item,i);
+  after=structuredClone(s.entries[k]);
+ });
+ const action={k,snapshot,after};
+ undoSet=action;
+ $('#undoText').textContent=`Подход ${i+1} удалён`;
+ $('#undoNotice').hidden=false;
+ setTimeout(()=>{if(undoSet===action)clearUndo()},12000);
+}
+async function restoreSet(){
+ const action=undoSet;
+ if(!action)return;
+ clearUndo();
+ await change(s=>{
+  if(!sameValue(s.entries[action.k],action.after))throw Error('Упражнение уже изменено. Отмена затронет новые записи.');
+  s.entries[action.k]={...action.snapshot,setRevision:crypto.randomUUID()};
+ });
+}
 function setGrid(item,entry,past){
  const prev=past.filter(r=>r.sets.some(filled)).at(-1);
  const fields=[...new Set([...metrics[item.block],...(entry?.sets||[]).flatMap(Object.keys)])];
@@ -175,6 +299,7 @@ function setGrid(item,entry,past){
    const pending=k==='load'&&entry?.pendingLoads?.[i]&&!set.load;
    return `<input aria-label="${labels[k]}, подход ${i+1}" inputmode="decimal" enterkeyhint="${i+1===total&&column+1===fields.length?'done':'next'}" placeholder="—" data-metric="${k}" data-set="${i}" value="${escape(pending?entry.pendingLoads[i]:set[k])}" ${pending?'class="pending"':''}>`;
   }).join('');
+  if(i>=Math.max(1,Number(item.sets)||0))html+=`<div class="extra-set row"><small>Дополнительный</small>${button('Удалить подход '+(i+1),'deleteSet',i)}</div>`;
   html+=`<div class="fields set-row"><span>${i+1}</span><span class="previous">${last}</span>${fieldsHtml}
    <button type="button" data-act="checkRow" data-value="${i}" aria-label="Подход ${i+1} выполнен" aria-pressed="${checkedSet(entry,i)}">✓</button></div>`;
  }
@@ -418,11 +543,11 @@ function progress(){
 }
 function planView(){
  const plan=planNow(),items=plan.filter(e=>e.day===editDay);
- return `<div class="layout"><aside class="card">${cycleSelect()}${button('＋ Новый цикл','cycleNew')}
+ return `<div class="layout"><aside class="card">${cycleSelect()}${button('＋ Новый цикл','cycleNew')}${button('Из ChatGPT','incoming')}
  <h3>Дни недели</h3><div class="strip">${days.map((d,i)=>button(d+' · '+plan.filter(e=>e.day===i&&e.active).length,'editDay',i,i===editDay?'active':'')).join('')}</div>
  <small>Версия плана · ${version(active().versions.length-1)}</small>
  <div class="actions">${button('Сравнение','tab',4)}${button('Журнал','tab',5)}</div></aside>
- <section class="card"><small class="kicker">ПЛАН · ${items.length} УПР.</small><h2>${days[editDay]}</h2>
+ <section class="card">${active().versions.at(-1).source==='chatgpt'?`<div class="import-status row"><span>Из ChatGPT · ${version(active().versions.length-1)}</span>${button('Отменить импорт','undoProposal')}</div>`:''}<small class="kicker">ПЛАН · ${items.length} УПР.</small><h2>${days[editDay]}</h2>
  <div class="actions">${button('＋ Упражнение','new','','primary')}${button('Из библиотеки','pick')}</div>
  ${items.map((e,i)=>`<div class="list" draggable="true" data-order="${e.id}"><div><small>${escape(e.block)}</small><strong>${escape(e.name)}</strong><p class="muted">${summary(e)}${e.active?'':' · Отключено'}</p></div><div class="controls">${button('Изменить','edit',e.id)}${i?button('↑','up',e.id):''}${i<items.length-1?button('↓','down',e.id):''}${button('Удалить','remove',e.id)}</div></div>`).join('')}</section></div>`;
 }
@@ -432,7 +557,7 @@ function compare(){
  const diff=differences(active().versions[a].plan,active().versions[b].plan);
  return `<section class="card"><h2>Сравнение версий</h2><label>Что сравнить<select id="comparison">${options([['prev','Предыдущая и текущая версии'],['base','Исходная и текущая версии'],['custom','Выбрать версии']],comparison)}</select></label>${comparison==='custom'?`<div class="fields"><label>Из версии<select id="compareA">${options(choices,a)}</select></label><label>С версией<select id="compareB">${options(choices,b)}</select></label></div>`:''}<p>${version(a)} → ${version(b)}</p><hr>${diff.map(line=>`<p>${escape(line)}</p>`).join('')||'Изменений нет.'}</section>`;
 }
-function journal(){return `<section class="card"><h2>Журнал изменений</h2>${active().versions.map((v,i)=>`<article><h3>${version(i)} · ${new Date(v.time).toLocaleString('ru')}</h3>${i?differences(active().versions[i-1].plan,v.plan).map(l=>`<p>${escape(l)}</p>`).join(''):'Исходная программа'}</article>`).reverse().join('')}</section>`}
+function journal(){return `<section class="card"><h2>Журнал изменений</h2>${active().versions.map((v,i)=>`<article><h3>${version(i)}${v.source==='chatgpt'?' · ChatGPT':v.source==='undo'?' · Отмена импорта':''} · ${new Date(v.time).toLocaleString('ru')}</h3>${i?differences(active().versions[i-1].plan,v.plan).map(l=>`<p>${escape(l)}</p>`).join(''):'Исходная программа'}</article>`).reverse().join('')}</section>`}
 function render(){
  pendingRedraw=false;
  if(!cycles(state).some(c=>c.start===selected))selectCycle();
@@ -441,7 +566,7 @@ function render(){
  if(tab===1&&$('.plot'))$('.plot').scrollLeft=$('.plot').scrollWidth;
  if(tab>3)view.insertAdjacentHTML('afterbegin','<div class="actions">'+button('← К плану','tab',2)+button(tab===4?'Журнал':'Сравнение','tab',tab===4?5:4)+'</div>');
 }
-function show(html){modal.scrollTop=0;$('#dialogBody').innerHTML=html;if(!modal.open)modal.showModal()}
+function show(html){for(const a of modal.querySelectorAll('a[download]'))URL.revokeObjectURL(a.href);modal.scrollTop=0;$('#dialogBody').innerHTML=html;if(!modal.open)modal.showModal()}
 function cloudState(updated){
  const changed=!sameValue(diaryData(state),diaryData(updated));
  const firstTransfer=!state.versions[0].plan.length&&state.versions.length===1&&!state.settings.cycles;
@@ -610,16 +735,27 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',async e=>{try{
  const el=e.target,v=el.value;
  if(el.hasAttribute('data-done')){const checked=el.checked;await record(el.closest('article').dataset.entry,entry=>{entry.done=checked;delete entry.checked},false);updateCard(el.closest('article'));return}
+ if(el.id==='proposalFile'){
+  if(!el.files.length)return;
+  const file=el.files[0];
+  $('#proposalText').value='';
+  $('#proposalError').textContent='';
+  if(file.size>262144){$('#proposalError').textContent='Выберите файл до 256 КБ.';return}
+  const area=$('#proposalText');
+  const text=await file.text();
+  if(area.isConnected&&el.files[0]===file)area.value=text;
+  return;
+ }
  if(el.id==='restore'){
   if(!el.files.length)return;
   const data=JSON.parse(await el.files[0].text());if(!validBackup(data))throw Error('Файл не является резервной копией этого цикла.');
   const question=syncStatus?.email?'Заменить дневник резервной копией и применить изменения при синхронизации?':'Заменить дневник на этом устройстве данными резервной копии?';
   if(!confirm(question))return;
-  state=await transaction(db,s=>({...diaryData(data),sync:s.sync}));
+  state=await transaction(db,s=>({...diaryData(data),sync:s.sync}));clearUndo();
   selectCycle();filterBlock=filterExercise='';modal.close();render();statusText();sync?.schedule();return;
  }
  switch(el.id){
- case 'from':case 'to':case 'includeNotes':preview();return;
+ case 'from':case 'to':case 'includeExchange':case 'includeNotes':preview();return;
  case 'targetDay':editDay=Number(v);return;
  case 'libraryBlock':libraryBlock=v;break;
  case 'cycle':selectCycle(v);filterBlock=filterExercise='';break;
@@ -635,12 +771,20 @@ document.addEventListener('change',async e=>{try{
  default:return;
  }render()
  }catch(err){fail(err);if(modal.open)alert(err.message)}});
-modal.addEventListener('close',()=>{for(const a of modal.querySelectorAll('a[download]'))URL.revokeObjectURL(a.href)});
+modal.addEventListener('close',()=>{proposal=null;for(const a of modal.querySelectorAll('a[download]'))URL.revokeObjectURL(a.href)});
 $('#close').onclick=()=>modal.close();
 $('#backup').onclick=async()=>{state=await transaction(db);exportPanel()};
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;
  const {act,value}=b.dataset;
  try{switch(act){
+ case 'theme':themeDialog();return;
+ case 'setTheme':setTheme(value,true);modal.close();return;
+ case 'outgoing':exportPanel();return;
+ case 'incoming':importPanel();return;
+ case 'checkProposal':previewProposal();return;
+ case 'editProposal':importPanel(proposal.text);return;
+ case 'applyProposal':await commitProposal(b);return;
+ case 'undoProposal':await undoProposal();return;
  case 'advance':advance(value);return;
  case 'history':{
   const list=b.closest('article').querySelector('.ref');
@@ -777,6 +921,8 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  case 'editDay':editDay=Number(value);break;
  case 'new':editor({day:editDay,active:true,block:'Силовая часть',sets:'1'});return;
  case 'edit':editor(planNow().find(e=>e.id===value));return;
+ case 'deleteSet':await deleteSet(b,Number(value));return;
+ case 'restoreSet':await restoreSet();return;
  case 'set':await record(value,(entry,item)=>{while(entry.sets.length<Math.max(1,Number(item.sets)))entry.sets.push({});entry.sets.push({});if(entry.done){entry.checked=Object.fromEntries(entry.sets.flatMap((set,i)=>filled(set)?[[i,true]]:[]));entry.done=false}});return;
  case 'remove':if(confirm('Удалить упражнение из плана? Записанные результаты сохранятся.'))await editPlan(p=>{const i=p.findIndex(e=>e.id===value);if(i>=0)p.splice(i,1)});return;
  case 'up':case 'down':{const list=planNow().filter(e=>e.day===editDay),i=list.findIndex(e=>e.id===value);await reorder(value,list[i+(act==='up'?-1:1)].id);return}

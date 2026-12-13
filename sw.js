@@ -1,5 +1,5 @@
-const cacheName='trenirovki-shell-v02.3';
-const shell=['./','./index.html','./style.css','./app.js','./analytics.js','./model.js','./export.js','./manifest.webmanifest','./icon.svg','./sync.js','./sync-merge.js','./sync-config.js'];
+const cacheName='trenirovki-shell-v02.4';
+const shell=['./','./index.html','./style.css','./app.js','./analytics.js','./model.js','./export.js','./exchange.js','./manifest.webmanifest','./icon.svg','./sync.js','./sync-merge.js','./sync-config.js'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(shell.map(path=>new Request(path,{cache:'reload'})))).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('trenirovki-shell-') && k!==cacheName).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{

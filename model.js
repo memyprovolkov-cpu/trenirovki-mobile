@@ -108,12 +108,30 @@ export function copyLoads(entry,item){
  }
  return count;
 }
+export function removeExtraSet(entry,item,index){
+ const minimum=Math.max(1,Number(item.sets)||0);
+ if(!Number.isInteger(index)||index<minimum||index>=entry.sets.length)throw Error('Можно удалить только дополнительный подход.');
+ entry.sets.splice(index,1);
+ for(const field of ['checked','pendingLoads']){
+  if(!entry[field])continue;
+  const shifted={};
+  for(const [key,value] of Object.entries(entry[field])){
+   const i=Number(key);
+   if(i!==index)shifted[i>index?i-1:i]=value;
+  }
+  entry[field]=shifted;
+ }
+ if(entry.checked)entry.done=entry.sets.every((set,i)=>entry.checked[i]===true);
+ // Concurrent edits on another device must not be assigned to a shifted row.
+ entry.setRevision=crypto.randomUUID();
+}
 export function differences(before,after){
  const result=[];
  for(const item of before)if(!after.some(e=>e.id===item.id))result.push(days[item.day]+' · '+item.name+' · Удалено');
  for(const item of after){
   const was=before.find(e=>e.id===item.id), prefix=days[item.day]+' · '+item.name+' · ';
   if(!was){result.push(prefix+'Добавлено');continue}
+  if(was.day!==item.day)result.push(prefix+'День · '+days[was.day]+' → '+days[item.day]);
   for(const [key,label] of Object.entries(properties))if(was[key]!==item[key]){
    const display=v=>typeof v==='boolean'?(v?'Да':'Нет'):(v||'—');
    result.push(prefix+label+' · '+display(was[key])+' → '+display(item[key]));
@@ -141,7 +159,7 @@ export function validBackup(s){
  if(ranges.some((c,i)=>i>0&&c.start<=ranges[i-1].end))return false;
  return Array.isArray(s.refs)&&s.refs.every(r=>isObject(r)&&typeof r.date==='string'&&[2,3].includes(r.week)&&typeof r.id==='string'&&Array.isArray(r.sets)&&r.sets.every(validSet))&&
  isObject(s.entries)&&Object.entries(s.entries).every(([key,e])=>isObject(e)&&key===e.date+'|'+e.id&&isoDay(e.date)&&ranges.some(c=>e.date>=c.start&&e.date<=c.end)&&
- validRows(e.checked,v=>typeof v==='boolean')&&validRows(e.pendingLoads,v=>typeof v==='string')&&
+ (e.setRevision===undefined||typeof e.setRevision==='string')&&validRows(e.checked,v=>typeof v==='boolean')&&validRows(e.pendingLoads,v=>typeof v==='string')&&
  validItem(e.snapshot)&&e.id===e.snapshot.id&&typeof e.done==='boolean'&&typeof (e.note??'')==='string'&&Array.isArray(e.sets)&&e.sets.every(validSet));
 }
 export function database(){

@@ -1,9 +1,10 @@
+import {instructions} from './exchange.js';
 import {days,labels,cycles,current,filled} from './model.js';
 const textSet=set=>Object.entries(set).filter(([,v])=>v!=='').map(([key,v])=>labels[key]+' = '+v).join(' · ');
 const target=e=>[e.sets&&e.sets+' подх.',e.goal,e.seconds&&e.seconds+' с'].filter(Boolean).join(' · ')||'без цели';
 const line=s=>String(s).replace(/\s+/g,' ').trim();
 
-export function report(s,from,to,notes=false){
+export function report(s,from,to,notes=false,exchange=false){
  const all=cycles(s);
  if(!from||!to||from>to||from<all[0].start||to>all.at(-1).end)throw Error('Проверьте начало и конец периода.');
  const records=Object.values(s.entries).filter(e=>e.date>=from&&e.date<=to&&(e.done||e.sets.some(filled)||(notes&&e.note)))
@@ -13,13 +14,15 @@ export function report(s,from,to,notes=false){
  'Сопоставь программу и фактические результаты. Отметь динамику по сопоставимым подходам и вопросы, которые стоит уточнить. Пропущенные значения неизвестны.',
  '',`Дней с результатами — ${new Set(results.map(e=>e.date)).size}. Записано подходов — ${results.reduce((n,e)=>n+e.sets.filter(filled).length,0)}.`,
  '', '## План на момент выгрузки'];
- for(const c of all.filter(c=>c.start<=to&&c.end>=from)){
+ const covered=all.filter(c=>c.start<=to&&c.end>=from);
+ const shared=exchange&&covered.length===1;
+ for(const c of covered){
   lines.push('',`### Цикл ${c.start} — ${c.end} · версия ${c.versions.length}`);
   for(let day=0;day<7;day++){
-   const items=current(c).filter(e=>e.active&&e.day===day);
+   const items=current(c).filter(e=>(shared||e.active)&&e.day===day);
    if(!items.length)continue;
    lines.push('',days[day]);
-   for(const e of items)lines.push(`- ${e.block} · ${line(e.name)} — ${line(target(e))}`+
+   for(const e of items)lines.push(`- ${shared?'[p'+(current(c).indexOf(e)+1)+'] '+(e.active?'':'(отключено) '):''}${e.block} · ${line(e.name)} — ${line(target(e))}`+
     (notes?[e.technique,e.feeling].filter(Boolean).map(n=>' · '+line(n)).join(''):''));
   }
  }
@@ -47,6 +50,7 @@ export function report(s,from,to,notes=false){
   for(const [date,sets] of [pair[0],pair.at(-1)])
    lines.push(`  - ${date} · ${sets.map(v=>line(textSet(v))).join(' / ')}`);
  }
+ if(shared)lines.push('',instructions(covered[0]));
  return lines.join('\n');
 }
 export function download(a,data,extension,period){
