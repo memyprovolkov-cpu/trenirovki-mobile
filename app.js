@@ -1,3 +1,4 @@
+import {analytics,measures} from './analytics.js';
 import {checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
 import {download,report} from './export.js';
 import {syncConfig} from './sync-config.js';
@@ -39,6 +40,7 @@ function selectCycle(start){
  const list=cycles(state);
  const c=list.find(c=>c.start===start)||list.find(c=>today>=c.start&&today<=c.end)||list.at(-1);
  selected=c.start;
+ measure=filterBlock=filterExercise='';weekA=weekB=undefined;resolution='day';
  dates=Array.from({length:1+(Date.parse(c.end)-Date.parse(c.start))/86400000},(_,i)=>offset(selected,i));
  index=Math.max(0,dates.indexOf(today));editDay=index%7;
  comparison='prev';compareA=compareB=undefined;
@@ -203,7 +205,7 @@ function updateCard(article,message=''){
  $('.week .active').classList.toggle('marked',hasRecords);
 }
 function exercise(e){
- let html=`<h3 tabindex="-1">${escape(e.name)}</h3><p>План · ${summary(e)||'—'}</p>${e.technique?`<p class="muted">${escape(e.technique)}</p>`:''}${e.feeling?`<p>${escape(e.feeling)}</p>`:''}`;
+ let html=`<div class="row"><h3 tabindex="-1">${escape(e.name)}</h3>${e.block==='Разминка'?'':button('График','trend',e.id,'trend-link')}</div><p>План · ${summary(e)||'—'}</p>${e.technique?`<p class="muted">${escape(e.technique)}</p>`:''}${e.feeling?`<p>${escape(e.feeling)}</p>`:''}`;
  const card=state.settings.library?.[libraryKey(e)];
  if(card){
   if(card.technique&&card.technique!==e.technique)html+='<p class="muted">'+escape(card.technique)+'</p>';
@@ -268,15 +270,97 @@ function oneSet(id,position){
  ${i?button('Назад','quickPrev'):''}<button class="primary" type="submit">${i+1<count?'Записать и дальше':'Завершить упражнение'}</button></div></form>`);
  quick.previous=previous;
 }
+let measure='',resolution='day',weekA,weekB,filtersExpanded=false;
+const fmt=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:3});
+const num=n=>n==null?'—':fmt.format(n);
+function delta(a,b){
+ if(a==null||b==null)return '—';
+ const difference=Number((b-a).toFixed(3));
+ return (difference>0?'+':'')+num(difference);
+}
+const weekName=w=>`Неделя ${w.index+1} · ${short(w.date)} — ${short(w.end)}`;
+function chart(data){
+ const weekly=resolution==='week'&&data.weeks.length>1;
+ const points=weekly?data.weeks:data.days.filter(d=>d.days!==null);
+ const metric=data.keys.includes(measure)?measure:data.keys.find(k=>data.summary[k]!=null)||'sets';
+ const available=points.filter(p=>p[metric]!=null);
+ const suffix=measures[metric][1];
+ const metricSelector=`<label class="chart-metric">Показатель<select id="measure">${options(data.keys.map(k=>[k,measures[k][0]]),metric)}</select></label>`;
+ const periods=data.weeks.length<2?'':`<div class="period-switch">${button('По дням','period','day',weekly?'':'active')}${button('По неделям','period','week',weekly?'active':'')}</div>`;
+ const first=available[0],last=available.at(-1);
+ const context=({
+  load:'Максимальный вес с выполненными повторениями. Рядом указано число повторений с этим весом.',
+  volume:'Сумма произведений веса и повторений в одном подходе. Учитывается указанный вес от 0 кг.',
+  hold:'Самое долгое удержание за выбранный день или неделю.',
+  practice:'Сумма записанных минут практики.',
+  bestReps:'Наибольшее число повторений в одном подходе.',
+  height:'Максимальная записанная высота опоры.',
+  sets:'Учитываются подходы с числовым результатом, включая записи без отметки о выполнении.',
+  done:'Учитываются отметки «Выполнено» по упражнениям.',
+  days:'Дни с результатами или отметками о выполнении.'
+ })[metric]||'Сумма значений за день или неделю.';
+ const title=data.selected?.name||data.group||'Все тренировки';
+ let body='';
+ if(last){
+  const max=Math.max(0,...available.map(d=>d[metric])),min=Math.min(0,...available.map(d=>d[metric]));
+  const range=max-min||1,zero=100*(-min)/range;
+  const name=p=>weekly?'Нед. '+(p.index+1):short(p.date);
+  const info=p=>metric==='load'?` × ${num(p.loadReps)}`:'';
+  const columns=points.map(p=>{
+   const n=p[metric],h=100*Math.abs(n??0)/range;
+   const val=n==null?'—':num(n)+info(p);
+   const attrs=n==null?'disabled':`data-act="${weekly?'inspectWeek':'jump'}" data-value="${weekly?p.index:p.date}"`;
+   const hint=weekly?weekName(p):dateLabel(p.date);
+   return `<button class="column ${p===last?'latest':''}" ${attrs} aria-label="${hint} · ${measures[metric][0]} · ${val}" title="${hint} · ${val}">
+   <span class="chart-value">${val}</span>
+   <span class="track">${n==null?'':`<span class="ink" style="height:${h}%;bottom:${n<0?zero-h:zero}%;"></span>`}</span>
+   <span class="axis">${name(p)}</span></button>`;
+  }).join('');
+  body=`<div class="chart-readout">
+   <div><small>${name(last)} · последнее значение</small><strong>${num(last[metric])} ${suffix}${metric==='load'?` × ${num(last.loadReps)}`:''}</strong></div>
+   ${first!==last?`<div><small>${weekly?`К неделе ${first.index+1}`:`С ${name(first)}`}</small><strong>${delta(first[metric],last[metric])} ${suffix}</strong></div>`:'<small>Пока одно значение</small>'}
+  </div>
+  <div class="plot" role="group" aria-label="${measures[metric][0]}" style="--zero:${zero}%">${columns}</div>
+  <p class="muted">${weekly?'Нажмите на столбец для сравнения недель.':'Нажмите на столбец, чтобы открыть тренировку.'}</p>`;
+ }else body='<p class="empty-chart">Пока нет значений для этого показателя.</p>';
+ return `<section class="card trends"><small class="kicker">ДИНАМИКА</small><h3>${escape(title)}</h3>
+ ${metricSelector}${periods}${body}<p class="chart-key">${context}</p>
+ ${!data.selected&&!data.group?'<p class="chart-key">В фильтрах выберите «Стойка на руках» для удержаний или конкретное силовое упражнение для рабочих весов.</p>':''}</section>`;
+}
+function comparisonTable(data){
+ const {weeks,keys}=data;
+ if(weeks.length<2)return '';
+ const last=weeks.filter(w=>w.days!==null).at(-1)?.index??0;
+ const b=weeks[weekB]||weeks[Math.max(1,last)],a=weeks[weekA]||weeks[Math.max(0,b.index-1)];
+ weekA=a.index;weekB=b.index;
+ const choices=weeks.map(w=>[w.index,weekName(w)]);
+ const select=(title,id,w)=>`<label>${title}<select id="${id}">${options(choices,w.index)}</select></label>`;
+ const cells=keys.map(k=>`<tr><th scope="row">${measures[k][0]}</th><td>${num(a[k])}</td><td>${num(b[k])}</td><td>${delta(a[k],b[k])}</td></tr>`).join('');
+ return `<section class="card comparison" id="weeks"><small class="kicker">ПО НЕДЕЛЯМ</small><h3>Сравнение недель</h3>
+ ${select('Первая неделя','weekA',a)}${select('Вторая неделя','weekB',b)}
+ <table><thead><tr><th>Показатель</th><th>№ ${a.index+1}</th><th>№ ${b.index+1}</th><th aria-label="Разница">Δ</th></tr></thead><tbody>${cells}</tbody></table>
+ <p class="muted">Δ — вторая неделя минус первая. Прочерк означает отсутствие данных.</p>
+ ${[a,b].some(w=>w.end>=today)?'<p class="chart-key">В сравнении есть незавершённая неделя. Итоги учитывают только внесённые записи.</p>':''}</section>`;
+}
 function progress(){
- const all=Object.values(state.entries).filter(e=>dates.includes(e.date)&&(e.done||e.note||e.sets.some(filled)));
- const group=all.filter(e=>!filterBlock||e.snapshot.block===filterBlock);
- const choices=[...new Set(group.map(e=>e.snapshot.name))].sort();
- const list=group.filter(e=>!filterExercise||e.snapshot.name===filterExercise);
- const activeDates=[...new Set(list.map(e=>e.date))].sort().reverse();
- const stats=[[activeDates.length,'Дней с записями'],[new Set(list.map(e=>e.snapshot.name)).size,'Упражнений с записями'],[list.reduce((n,e)=>n+e.sets.filter(filled).length,0),'Записано подходов']];
- return `<section class="card"><h2>Прогресс тренировок</h2><div class="filters">${cycleSelect()}<label>Блок<select id="filterBlock">${options([['','Все блоки'],...blocks.slice(1).map(b=>[b,b])],filterBlock)}</select></label><label>Упражнение<select id="filterExercise">${options([['','Все упражнения'],...choices.map(b=>[b,b])],filterExercise)}</select></label></div><div class="stats">${stats.map(([n,s])=>`<div><b>${n}</b>${s}</div>`).join('')}</div>`+
- activeDates.map(d=>`<div class="row group"><strong>${days[dates.indexOf(d)%7]}, ${dateLabel(d)}</strong>${button('Открыть день','jump',d)}</div>`+list.filter(e=>e.date===d).map(e=>`<article><small>${escape(e.snapshot.block)}</small><h3>${escape(e.snapshot.name)}</h3>${e.sets.map((set,i)=>filled(set)?`<p>Подход ${i+1} · ${setText(set)}</p>`:'').join('')}${e.done?'Выполнено':''}<p>${escape(e.note)}</p></article>`).join('')).join('')+(!list.length?'<p class="muted">Записей пока нет.</p>':'')+'</section>';
+ const data=analytics(state,dates,planNow(),filterBlock,filterExercise);
+ if(!data.selected)filterExercise='';
+ const counts=[[data.summary.days||0,'Дней с результатами'],[data.exercises,'Упражнений'],[data.summary.sets||0,'Подходов']];
+ const choices=data.choices.map(([id,e])=>[id,e.name+(filterBlock?'':' · '+e.block)]);
+ const filters=`<section class="card overview">
+ <div class="row"><div><h2>Прогресс</h2><small class="mobile-period">${short(dates[0])} — ${short(dates.at(-1))}</small></div>
+ <button class="toggle-filters" data-act="toggleFilters" aria-expanded="${filtersExpanded}" aria-controls="progressFilters">${filtersExpanded?'Свернуть':'Фильтры'} ${filtersExpanded?'▴':'▾'}</button></div>
+ <div id="progressFilters" class="filters ${filtersExpanded?'expanded':''}">${cycleSelect()}
+ <label>Блок<select id="filterBlock">${options([['','Все блоки'],...blocks.slice(1).map(b=>[b,b])],filterBlock)}</select></label>
+ <label>Упражнение<select id="filterExercise">${options([['','Все упражнения'],...choices],filterExercise)}</select></label></div>
+ <div class="stats">${counts.map(([n,s])=>`<div><b>${n}</b>${s}</div>`).join('')}</div></section>`;
+ const journal=data.days.slice().reverse().map(({date,entries})=>
+ `<div class="row group"><strong>${days[dates.indexOf(date)%7]}, ${dateLabel(date)}</strong>${button('Открыть день','jump',date)}</div>`+
+ entries.map(e=>`<article><small>${escape(e.snapshot.block)}</small><h3>${escape(e.snapshot.name)}</h3>
+ ${e.sets.map((set,i)=>filled(set)?`<p>Подход ${i+1} · ${setText(set)}</p>`:'').join('')}
+ ${e.done?'Выполнено':''}<p>${escape(e.note)}</p></article>`).join('')).join('');
+ return filters+`<div class="analytics">${chart(data)}${comparisonTable(data)}</div>
+ <section class="card log"><h3>Дневник</h3>${journal||'<p class="muted">Записей пока нет.</p>'}</section>`;
 }
 function planView(){
  const plan=planNow(),items=plan.filter(e=>e.day===editDay);
@@ -300,6 +384,7 @@ function render(){
  if(!cycles(state).some(c=>c.start===selected))selectCycle();
  $('nav').innerHTML=tabs.slice(0,4).map((t,i)=>`<button data-act="tab" data-value="${i}" aria-current="${i===(tab>3?2:tab)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[i]}"/></svg> ${t}</button>`).join('');
  view.innerHTML=[workout,progress,planView,libraryView,compare,journal][tab]();
+ if(tab===1&&$('.plot'))$('.plot').scrollLeft=$('.plot').scrollWidth;
  if(tab>3)view.insertAdjacentHTML('afterbegin','<div class="actions">'+button('← К плану','tab',2)+button(tab===4?'Журнал':'Сравнение','tab',tab===4?5:4)+'</div>');
 }
 function show(html){modal.scrollTop=0;$('#dialogBody').innerHTML=html;if(!modal.open)modal.showModal()}
@@ -485,8 +570,11 @@ document.addEventListener('change',async e=>{try{
  case 'libraryBlock':libraryBlock=v;break;
  case 'cycle':selectCycle(v);filterBlock=filterExercise='';break;
  case 'week':index=Number(v)*7+index%7;break;
- case 'filterBlock':filterBlock=v;filterExercise='';break;
- case 'filterExercise':filterExercise=v;break;
+ case 'filterBlock':filterBlock=v;filterExercise=measure='';weekA=weekB=undefined;break;
+ case 'filterExercise':filterExercise=v;measure='';weekA=weekB=undefined;filtersExpanded=false;break;
+ case 'measure':measure=v;if(v==='days')resolution='week';break;
+ case 'weekA':if(weekB===Number(v))weekB=weekA;weekA=Number(v);break;
+ case 'weekB':if(weekA===Number(v))weekA=weekB;weekB=Number(v);break;
  case 'comparison':comparison=v;break;
  case 'compareA':compareA=Number(v);break;
  case 'compareB':compareB=Number(v);break;
@@ -575,7 +663,40 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  case 'tab':
   if(tab===0&&[2,3].includes(Number(value)))editDay=index%7;
   tab=Number(value);render();window.scrollTo(0,0);return;
- case 'jump':if(!dates.includes(value))selectCycle();tab=0;index=dates.indexOf(value);window.scrollTo(0,0);break;
+ case 'toggleFilters':{
+  filtersExpanded=!filtersExpanded;
+  b.setAttribute('aria-expanded',String(filtersExpanded));
+  b.textContent=filtersExpanded?'Свернуть ▴':'Фильтры ▾';
+  $('#progressFilters').classList.toggle('expanded',filtersExpanded);
+  return;
+ }
+ case 'trend':{
+  filtersExpanded=false;
+  const e=dayItems().find(item=>item.id===value);
+  if(!e)return;
+  const item=state.entries[key(dates[index],value)]?.snapshot||e;
+  filterBlock=item.block;filterExercise=libraryKey(item);
+  measure='';resolution='day';weekA=weekB=undefined;
+  tab=1;render();window.scrollTo(0,0);return;
+ }
+ case 'period':resolution=value;if(value==='day'&&measure==='days')measure='sets';render();return;
+ case 'inspectWeek':{
+  if(!$('#weeks'))return;
+  weekB=Math.max(1,Number(value));
+  weekA=weekB-1;
+  render();$('#weeks').scrollIntoView({block:'start'});return;
+ }
+ case 'jump':{
+  if(!dates.includes(value))selectCycle();
+  const target=tab===1&&filterExercise?Object.values(state.entries).find(e=>e.date===value&&libraryKey(e.snapshot)===filterExercise):null;
+  if(tab===1&&(target||filterBlock))openBlocks.add(target?.snapshot.block||filterBlock);
+  tab=0;index=dates.indexOf(value);render();
+  const dest=target&&view.querySelector(`article[data-entry="${target.id}"]`);
+  if(dest){
+   dest.closest('details').open=true;dest.scrollIntoView({block:'start'});
+  }else window.scrollTo(0,0);
+  return;
+ }
  case 'date':index=Number(value);break;
  case 'editDay':editDay=Number(value);break;
  case 'new':editor({day:editDay,active:true,block:'Силовая часть',sets:'1'});return;
