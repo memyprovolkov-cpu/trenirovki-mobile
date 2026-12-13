@@ -1,4 +1,4 @@
-import {days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
+import {checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
 import {download,report} from './export.js';
 import {syncConfig} from './sync-config.js';
 import {createSync} from './sync.js';
@@ -132,8 +132,78 @@ function reference(r){
  const values=r.sets.map((set,i)=>filled(set)?`${i+1}) ${setText(set)}`:'').filter(Boolean).join(' · ');
  return `<div>${short(r.date)}${r.week?' · Week'+r.week+' (условная дата)':''} — ${values||'Выполнено'}</div>`;
 }
+const compactLabels={reps:'Повт.',load:'Кг',height:'См',attempts:'Попытки',hold:'Сек.',practice:'Мин.',distance:'Км',minutes:'Мин.'};
+function nextExercise(id){
+ const all=dayItems();
+ const order=blocks.slice(1).flatMap(b=>all.filter(e=>e.block===b));
+ const i=order.findIndex(e=>e.id===id);
+ return order.slice(i+1).concat(order.slice(0,i)).find(e=>!state.entries[key(dates[index],e.id)]?.done);
+}
+function advance(id){
+ const item=nextExercise(id);
+ if(!item){
+  $('#completion').scrollIntoView({block:'center',behavior:'smooth'});
+  return;
+ }
+ const target=view.querySelector(`article[data-entry="${item.id}"]`);
+ target.closest('details').open=true;
+ target.querySelector('h3').focus({preventScroll:true});
+ target.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+}
+function nextLabel(id){
+ return nextExercise(id)?'К следующему упражнению ↓':'Все упражнения выполнены ✓';
+}
+function setGrid(item,entry,past){
+ const prev=past.filter(r=>r.sets.some(filled)).at(-1);
+ const fields=[...new Set([...metrics[item.block],...(entry?.sets||[]).flatMap(Object.keys)])];
+ const total=setCount(item,entry);
+ const done=Array.from({length:total},(_,i)=>checkedSet(entry,i)).filter(Boolean).length;
+ const cols=fields.map(k=>`<span title="${labels[k]}">${compactLabels[k]}</span>`).join('');
+ let html=`<div class="row set-info">
+ ${past.length?`<button type="button" class="history-link" data-act="history" aria-expanded="false">История за 14 дней ▾</button>`:'<small>Нет записей за 14 дней</small>'}
+ <strong data-counter>${done} из ${total} готово</strong></div>
+ <div class="ref" hidden>${past.map(reference).join('')}</div>
+ <div class="set-table" style="--fields:${fields.length}"><div class="set-row set-head"><span>№</span><span>${prev?short(prev.date)+(prev.week?` · W${prev.week}`:''):'Прошлый'}</span>${cols}<span>Готово</span></div>`;
+ for(let i=0;i<total;i++){
+  const set=entry?.sets[i]||{},old=prev?.sets[i]||{};
+  const last=fields.every(k=>old[k]!=null&&old[k]!=='')?
+   fields.map(k=>escape(old[k])).join(fields.length===2?' × ':' / '):
+   fields.filter(k=>old[k]!=null&&old[k]!=='').map(k=>escape(old[k])+' '+compactLabels[k].toLowerCase()).join(' / ')||'—';
+  const fieldsHtml=fields.map((k,column)=>{
+   const pending=k==='load'&&entry?.pendingLoads?.[i]&&!set.load;
+   return `<input aria-label="${labels[k]}, подход ${i+1}" inputmode="decimal" enterkeyhint="${i+1===total&&column+1===fields.length?'done':'next'}" placeholder="—" data-metric="${k}" data-set="${i}" value="${escape(pending?entry.pendingLoads[i]:set[k])}" ${pending?'class="pending"':''}>`;
+  }).join('');
+  html+=`<div class="fields set-row"><span>${i+1}</span><span class="previous">${last}</span>${fieldsHtml}
+   <button type="button" data-act="checkRow" data-value="${i}" aria-label="Подход ${i+1} выполнен" aria-pressed="${checkedSet(entry,i)}">✓</button></div>`;
+ }
+ return html+'</div>';
+}
+function updateCard(article,message=''){
+ if(!article?.isConnected)return;
+ const entry=state.entries[key(dates[index],article.dataset.entry)];
+ const checks=article.querySelectorAll('[data-act=checkRow]');
+ let done=0;
+ checks.forEach((b,i)=>{
+  const checked=checkedSet(entry,i);
+  b.setAttribute('aria-pressed',String(checked));
+  if(checked)done++;
+ });
+ article.querySelector('[data-counter]').textContent=`${done} из ${checks.length} готово`;
+ article.querySelector('[data-done]').checked=!!entry?.done;
+ article.querySelector('[data-hint]').textContent=message;
+ article.querySelector('.advance').hidden=!entry?.done;
+ for(const b of view.querySelectorAll('.advance:not([hidden])'))b.textContent=nextLabel(b.dataset.value);
+ for(const f of article.querySelectorAll('[data-metric=load]')){
+  const i=f.dataset.set, pending=entry?.pendingLoads?.[i]&&!entry?.sets[i]?.load;
+  f.classList.toggle('pending',!!pending);
+  if(pending&&f!==document.activeElement)f.value=entry.pendingLoads[i];
+ }
+ $('#completion').innerHTML=completion();
+ const hasRecords=Object.values(state.entries).some(e=>e.date===dates[index]&&(e.done||e.sets.some(filled)));
+ $('.week .active').classList.toggle('marked',hasRecords);
+}
 function exercise(e){
- let html=`<h3>${escape(e.name)}</h3><p>План · ${summary(e)||'—'}</p>${e.technique?`<p class="muted">${escape(e.technique)}</p>`:''}${e.feeling?`<p>${escape(e.feeling)}</p>`:''}`;
+ let html=`<h3 tabindex="-1">${escape(e.name)}</h3><p>План · ${summary(e)||'—'}</p>${e.technique?`<p class="muted">${escape(e.technique)}</p>`:''}${e.feeling?`<p>${escape(e.feeling)}</p>`:''}`;
  const card=state.settings.library?.[libraryKey(e)];
  if(card){
   if(card.technique&&card.technique!==e.technique)html+='<p class="muted">'+escape(card.technique)+'</p>';
@@ -141,13 +211,17 @@ function exercise(e){
  }
  if(e.block==='Разминка')return `<article>${html}</article>`;
  const date=dates[index],entry=state.entries[key(date,e.id)],past=history(state,e.id,date);
- html+=`<div class="ref">${past.length?'За предыдущие 14 дней'+past.map(reference).join(''):'Нет предыдущих записей за 14 дней'}</div>`;
- const count=Math.max(1,Number(e.sets)||0,entry?.sets.length||0);
- for(let i=0;i<count;i++){
-  const set=entry?.sets[i]||{},fields=[...new Set([...metrics[e.block],...Object.keys(set)])];
-  html+=`<p class="muted">Подход ${i+1}</p><div class="fields">${fields.map(k=>`<label>${labels[k]}<input inputmode="decimal" data-metric="${k}" data-set="${i}" value="${escape(set[k])}"></label>`).join('')}</div>`;
- }
- return `<article data-entry="${e.id}">${html}<div class="actions">${button('Один подход','oneSet',e.id,'primary')}${button('＋ Подход','set',e.id)}<label><input type="checkbox" data-done ${entry?.done?'checked':''}> Выполнено</label></div><input data-note aria-label="Заметка" placeholder="Заметка к упражнению" value="${escape(entry?.note)}"></article>`;
+ html+=setGrid(e,entry,past);
+ return `<article data-entry="${e.id}">${html}
+ <div class="set-actions">
+ ${metrics[e.block].includes('load')?button('Повторить вес в пустых полях','copyLoads',e.id,'copy-load'):''}
+ ${button('Отметить заполненные','checkAll',e.id,'primary')}
+ <button type="button" class="advance" data-act="advance" data-value="${e.id}" ${entry?.done?'':'hidden'}>${entry?.done?nextLabel(e.id):''}</button>
+ </div>
+ <p data-hint role="status"></p>
+ <div class="actions">${button('Один подход','oneSet',e.id)}${button('＋ Подход','set',e.id)}
+ <label><input type="checkbox" data-done ${entry?.done?'checked':''}> Выполнено</label></div>
+ <input data-note aria-label="Заметка" placeholder="Заметка к упражнению" value="${escape(entry?.note)}"></article>`;
 }
 function dayItems(){
  const date=dates[index],items=planNow().filter(e=>e.day===index%7&&e.active);
@@ -178,15 +252,15 @@ function workout(){
 }
 function oneSet(id,position){
  const item=dayItems().find(e=>e.id===id),date=dates[index],entry=state.entries[key(date,id)];
- const count=Math.max(1,Number(item.sets)||0,entry?.sets.length||0);
- const i=position??Array.from({length:count},(_,n)=>n).find(n=>!filled(entry?.sets[n]||{}))??count-1;
+ const count=setCount(item,entry);
+ const i=position??Array.from({length:count},(_,n)=>n).find(n=>!readySet(entry?.sets[n],item.block))??count-1;
  const previous=history(state,id,date).reverse().map(e=>e.sets[i]).find(set=>set&&filled(set));
  const base=entry?.sets[i]||{};
  quick={id,i,count,date,base:structuredClone(base)};
  const fields=metrics[item.block].map(k=>{
   const step={load:0.5,distance:0.1}[k]||1;
   return `<label for="q-${k}">${labels[k]}</label><div class="stepper">
-  ${button('−','step',-step)}<input id="q-${k}" name="${k}" inputmode="decimal" value="${escape(base[k])}" placeholder="${escape(previous?.[k]||'—')}">${button('＋','step',step)}</div>`;
+  ${button('−','step',-step)}<input id="q-${k}" name="${k}" inputmode="decimal" value="${escape(base[k]||(k==='load'?entry?.pendingLoads?.[i]:''))}" placeholder="${escape(previous?.[k]||'—')}">${button('＋','step',step)}</div>`;
  }).join('');
  show(`<form id="quick"><small class="kicker">ПОДХОД ${i+1} ИЗ ${count}</small><h2>${escape(item.name)}</h2>
  <p>План · ${summary(item)}</p>${previous?`<p class="ref">Ранее · ${setText(previous)}</p>${button('Повторить прошлый результат','repeat')}`:''}
@@ -314,14 +388,16 @@ document.addEventListener('submit',async ev=>{
   if(form.id==='quick'){
    const {id,i,count,base,date}=quick;
    if(date!==dates[index])throw Error('День изменился. Откройте подход заново.');
-   if(!filled(data)||Object.values(data).some(v=>v&&!/^-?\d+([.,]\d+)?$/.test(v))){
-    $('#quickError').textContent='Введите числовой результат хотя бы в одном поле.';return;
+   if(!readySet(data,dayItems().find(e=>e.id===id).block)||Object.values(data).some(v=>v&&!/^-?\d+([.,]\d+)?$/.test(v))){
+    $('#quickError').textContent='Укажите числовой результат. Для силовых и компрессии нужны повторения.';return;
    }
    await record(id,entry=>{
     if(!sameValue(entry.sets[i]||{},base))throw Error('Подход изменился. Откройте его заново.');
     while(entry.sets.length<=i)entry.sets.push({});
     entry.sets[i]={...base,...data};
-    if(i+1===count)entry.done=true;
+    if(entry.pendingLoads)delete entry.pendingLoads[i];
+    (entry.checked??={})[i]=true;
+    if(i+1===count)changeCheck(entry,dayItems().find(e=>e.id===id),'all');
    });
    if(i+1<count){oneSet(id,i+1);return}
   }else if(form.id==='newCycle'){
@@ -373,6 +449,13 @@ document.addEventListener('dragstart',e=>{drag=e.target.closest('[data-order]')?
 document.addEventListener('dragover',e=>{if(drag)e.preventDefault()});
 document.addEventListener('drop',e=>{e.preventDefault();const dest=e.target.closest('[data-order]')?.dataset.order;if(drag&&dest)reorder(drag,dest).catch(fail);drag=null});
 view.addEventListener('toggle',e=>{const b=e.target.dataset.group;if(b&&e.target.isConnected){if(e.target.open)openBlocks.add(b);else openBlocks.delete(b)}},true);
+view.addEventListener('keydown',e=>{
+ if(e.key!=='Enter'||!e.target.dataset.metric||e.isComposing)return;
+ e.preventDefault();
+ const inputs=[...e.target.closest('article').querySelectorAll('[data-metric]')];
+ const next=inputs[inputs.indexOf(e.target)+1];
+ if(next){next.focus();next.select()}else e.target.blur();
+});
 document.addEventListener('input',e=>{
  const field=e.target;
  if(field.id==='search'){search=field.value;$('#catalog').innerHTML=cards();return}
@@ -382,11 +465,12 @@ document.addEventListener('input',e=>{
  }
  if(!field.dataset.metric)return;
  const i=Number(field.dataset.set),k=field.dataset.metric,v=field.value;
- record(field.closest('article').dataset.entry,entry=>{while(entry.sets.length<=i)entry.sets.push({});entry.sets[i][k]=v},false).catch(fail);
+ const article=field.closest('article');
+ record(article.dataset.entry,entry=>writeMetric(entry,i,k,v),false).then(()=>updateCard(article)).catch(fail);
 });
 document.addEventListener('change',async e=>{try{
  const el=e.target,v=el.value;
- if(el.hasAttribute('data-done')){const checked=el.checked;await record(el.closest('article').dataset.entry,entry=>{entry.done=checked},false);if($('#completion'))$('#completion').innerHTML=completion();return}
+ if(el.hasAttribute('data-done')){const checked=el.checked;await record(el.closest('article').dataset.entry,entry=>{entry.done=checked;delete entry.checked},false);updateCard(el.closest('article'));return}
  if(el.id==='restore'){
   if(!el.files.length)return;
   const data=JSON.parse(await el.files[0].text());if(!validBackup(data))throw Error('Файл не является резервной копией этого цикла.');
@@ -415,6 +499,34 @@ $('#backup').onclick=async()=>{state=await transaction(db);exportPanel()};
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;
  const {act,value}=b.dataset;
  try{switch(act){
+ case 'advance':advance(value);return;
+ case 'history':{
+  const list=b.closest('article').querySelector('.ref');
+  list.hidden=!list.hidden;
+  b.setAttribute('aria-expanded',String(!list.hidden));
+  b.textContent=b.textContent.slice(0,-1)+(list.hidden?'▾':'▴');
+  return;
+ }
+ case 'copyLoads':case 'checkAll':case 'checkRow':{
+  const article=b.closest('article');
+  let message='';
+  try{
+   await record(article.dataset.entry,(entry,item)=>{
+    if(act==='copyLoads'){
+     const n=copyLoads(entry,item);
+     if(!n)throw Error('Введите вес выше пустого поля.');
+     message='Вес скопирован. Для записи укажите повторения.';
+    }else{
+     if(act==='checkAll'&&!entry.sets.some(s=>readySet(s,item.block)))throw Error('Сначала введите результат подхода.');
+     changeCheck(entry,item,act==='checkAll'?'all':Number(value));
+    }
+   },false);
+   updateCard(article,message);
+  }catch(err){
+   article.querySelector('[data-hint]').textContent=err.message;
+  }
+  return;
+ }
  case 'cycleNew':newCycle();return;
  case 'pick':search=libraryBlock='';tab=3;window.scrollTo(0,0);break;
  case 'deleteCard':
@@ -468,7 +580,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  case 'editDay':editDay=Number(value);break;
  case 'new':editor({day:editDay,active:true,block:'Силовая часть',sets:'1'});return;
  case 'edit':editor(planNow().find(e=>e.id===value));return;
- case 'set':await record(value,(entry,item)=>{while(entry.sets.length<Math.max(1,Number(item.sets)))entry.sets.push({});entry.sets.push({})});return;
+ case 'set':await record(value,(entry,item)=>{while(entry.sets.length<Math.max(1,Number(item.sets)))entry.sets.push({});entry.sets.push({});if(entry.done){entry.checked=Object.fromEntries(entry.sets.flatMap((set,i)=>filled(set)?[[i,true]]:[]));entry.done=false}});return;
  case 'remove':if(confirm('Удалить упражнение из плана? Записанные результаты сохранятся.'))await editPlan(p=>{const i=p.findIndex(e=>e.id===value);if(i>=0)p.splice(i,1)});return;
  case 'up':case 'down':{const list=planNow().filter(e=>e.day===editDay),i=list.findIndex(e=>e.id===value);await reorder(value,list[i+(act==='up'?-1:1)].id);return}
  case 'syncOpen':showSync();return;

@@ -56,6 +56,58 @@ export function history(s,id,date){
  return [...s.refs,...Object.values(s.entries).filter(e=>e.done||e.sets.some(filled))]
  .filter(e=>(e.id===id||(e.snapshot?matches(e.snapshot):originals.includes(e.id)))&&e.date>=lower&&e.date<date).sort((a,b)=>a.date.localeCompare(b.date));
 }
+const nonempty=v=>typeof v==='string'&&v.trim()!=='';
+export function readySet(set,block){
+ if(!set)return false;
+ const relevant=metrics[block].filter(k=>nonempty(set[k]));
+ if(['Силовая часть','Компрессия'].includes(block)&&!nonempty(set.reps))return false;
+ return relevant.length>0&&relevant.every(k=>/^-?\d+(?:[.,]\d+)?$/.test(set[k].trim()));
+}
+export function setCount(item,entry){
+ return Math.max(1,Number(item.sets)||0,entry?.sets.length||0);
+}
+export function checkedSet(entry,i){
+ return !!entry&&(entry.checked?.[i]??(entry.done&&filled(entry.sets[i]||{})));
+}
+export function changeCheck(entry,item,index){
+ const total=setCount(item,entry);
+ const checked={};
+ for(let i=0;i<total;i++){
+  const ready=readySet(entry.sets[i],item.block);
+  if(index===i&&!ready)throw Error('Сначала введите результат подхода.');
+  const mark=index==='all'?ready:index===i?!checkedSet(entry,i):checkedSet(entry,i);
+  if(mark)checked[i]=true;
+ }
+ entry.checked=checked;
+ entry.done=Object.keys(checked).length===total;
+}
+export function writeMetric(entry,i,k,value){
+ while(entry.sets.length<=i)entry.sets.push({});
+ const set=entry.sets[i];
+ set[k]=value;
+ if(k==='load'&&entry.pendingLoads)delete entry.pendingLoads[i];
+ if(k==='reps'&&nonempty(value)&&!nonempty(set.load)&&nonempty(entry.pendingLoads?.[i])){
+  set.load=entry.pendingLoads[i];
+  delete entry.pendingLoads[i];
+ }
+ if(entry.checked?.[i]){
+  delete entry.checked[i];
+  entry.done=false;
+ }
+}
+export function copyLoads(entry,item){
+ let previous='',count=0;
+ for(let i=0;i<setCount(item,entry);i++){
+  const set=entry.sets[i];
+  const value=set?.load||entry.pendingLoads?.[i];
+  if(nonempty(value)){previous=value;continue}
+  if(!previous||!(/^-?\d+(?:[.,]\d+)?$/.test(previous.trim())))continue;
+  if(nonempty(set?.reps))writeMetric(entry,i,'load',previous);
+  else (entry.pendingLoads??={})[i]=previous;
+  count++;
+ }
+ return count;
+}
 export function differences(before,after){
  const result=[];
  for(const item of before)if(!after.some(e=>e.id===item.id))result.push(days[item.day]+' · '+item.name+' · Удалено');
@@ -74,6 +126,7 @@ export function differences(before,after){
 const isObject=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const validSet=s=>isObject(s)&&Object.entries(s).every(([k,v])=>Object.hasOwn(labels,k)&&typeof v==='string');
 const validItem=e=>isObject(e)&&typeof e.id==='string'&&/^[\w-]+$/.test(e.id)&&Number.isInteger(e.day)&&e.day>=0&&e.day<7&&Object.hasOwn(metrics,e.block)&&typeof e.active==='boolean'&&Object.keys(properties).filter(k=>k!=='active').every(k=>typeof e[k]==='string')&&(!e.sets||/^\d{1,2}$/.test(e.sets));
+const validRows=(map,check)=>map===undefined||(isObject(map)&&Object.entries(map).every(([i,v])=>/^(0|[1-9]\d*)$/.test(i)&&check(v)));
 const validVersions=list=>Array.isArray(list)&&list.length>0&&list.every(v=>isObject(v)&&Number.isFinite(Date.parse(v.time))&&Array.isArray(v.plan)&&v.plan.every(validItem)&&new Set(v.plan.map(e=>e.id)).size===v.plan.length);
 const validLibrary=items=>isObject(items)&&Object.entries(items).every(([key,e])=>
  validItem(e)&&libraryKey(e)===key&&typeof e.alternative==='string'&&typeof e.link==='string'&&(!e.link||safeLink(e.link)));
@@ -88,6 +141,7 @@ export function validBackup(s){
  if(ranges.some((c,i)=>i>0&&c.start<=ranges[i-1].end))return false;
  return Array.isArray(s.refs)&&s.refs.every(r=>isObject(r)&&typeof r.date==='string'&&[2,3].includes(r.week)&&typeof r.id==='string'&&Array.isArray(r.sets)&&r.sets.every(validSet))&&
  isObject(s.entries)&&Object.entries(s.entries).every(([key,e])=>isObject(e)&&key===e.date+'|'+e.id&&isoDay(e.date)&&ranges.some(c=>e.date>=c.start&&e.date<=c.end)&&
+ validRows(e.checked,v=>typeof v==='boolean')&&validRows(e.pendingLoads,v=>typeof v==='string')&&
  validItem(e.snapshot)&&e.id===e.snapshot.id&&typeof e.done==='boolean'&&typeof (e.note??'')==='string'&&Array.isArray(e.sets)&&e.sets.every(validSet));
 }
 export function database(){
