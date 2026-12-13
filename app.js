@@ -1,18 +1,25 @@
-import {days,metrics,labels,properties,current,stamp,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
-import {download,csv,xlsx} from './export.js';
+import {days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
+import {download,report} from './export.js';
 import {syncConfig} from './sync-config.js';
 import {createSync} from './sync.js';
 import {diaryData,sameValue} from './sync-merge.js';
 const $=q=>document.querySelector(q), view=$('#view'), modal=$('#modal'), status=$('#status');
 const escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const button=(title,act,value='',cls='')=>`<button data-act="${act}" data-value="${escape(value)}" class="${cls}">${escape(title)}</button>`;
+const button=(title,act,value='',cls='')=>`<button type="button" data-act="${act}" data-value="${escape(value)}" class="${cls}">${escape(title)}</button>`;
 const options=(pairs,selected)=>pairs.map(([value,title])=>`<option value="${escape(value)}" ${String(value)===String(selected)?'selected':''}>${escape(title)}</option>`).join('');
-const tabs=['Тренировка','Прогресс','План','Сравнение','Журнал'], blocks=Object.keys(metrics);
-const dates=Array.from({length:28},(_,i)=>stamp(i));
+const tabs=['Тренировка','Прогресс','План','Библиотека','Сравнение','Журнал'], blocks=Object.keys(metrics);
+let dates=[];
 const now=new Date(),today=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
-let index=Math.max(0,dates.indexOf(today)),tab=0,editDay=index%7,filterBlock='',filterExercise='',compareA,compareB,comparison='prev';
+let index=0,tab=0,editDay=0,filterBlock='',filterExercise='',compareA,compareB,comparison='prev';
 let state,db,offline=false,drag,editBaseline;
 let sync,syncStatus,pendingRedraw=false;
+const weekdays=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+const icons=[
+ 'M4 5h16v16H4z M8 3v4m8-4v4M4 10h16',
+ 'M3 3v17h18M6 15l4-5 4 3 6-8',
+ 'M3 4h18v16H3z M3 9h18M3 14h18M9 9v11',
+ 'M12 6C8 3 5 4 2 4v15c3 0 6-1 10 2 4-3 7-2 10-2V4c-3 0-6-1-10 2v15'
+];
 const openBlocks=new Set(['Силовая часть']);
 const dateLabel=date=>new Date(date+'T12:00:00').toLocaleDateString('ru',{day:'numeric',month:'long'});
 const short=date=>date.slice(8)+'.'+date.slice(5,7);
@@ -24,9 +31,100 @@ async function change(mutator,redraw=true){
  state=await transaction(db,s=>{mutator(s);return s});statusText();if(redraw)render();
  sync?.schedule();
 }
-function editPlan(fn){return change(s=>{
- const before=current(s),plan=structuredClone(before);fn(plan);
- if(JSON.stringify(plan)!==JSON.stringify(before))s.versions.push({time:new Date().toISOString(),plan});
+let selected='',search='',libraryBlock='',pendingLibrary,editingCycle,quick;
+const active=(s=state)=>cycles(s).find(c=>c.start===selected)||cycles(s)[0];
+const planNow=()=>current(active());
+const period=c=>c.start.split('-').reverse().join('.')+' — '+c.end.split('-').reverse().join('.');
+function selectCycle(start){
+ const list=cycles(state);
+ const c=list.find(c=>c.start===start)||list.find(c=>today>=c.start&&today<=c.end)||list.at(-1);
+ selected=c.start;
+ dates=Array.from({length:1+(Date.parse(c.end)-Date.parse(c.start))/86400000},(_,i)=>offset(selected,i));
+ index=Math.max(0,dates.indexOf(today));editDay=index%7;
+ comparison='prev';compareA=compareB=undefined;
+}
+function cycleSelect(){
+ return `<label>Цикл<select id="cycle">${options(cycles(state).map(c=>[c.start,period(c)]),selected)}</select></label>`;
+}
+function newCycle(){
+ const first=offset(cycles(state).at(-1).end,1);
+ show(`<form id="newCycle"><h2>Новый цикл</h2>
+  <label>Начало · понедельник<input name="start" type="date" min="${first}" step="7" value="${first}" required></label>
+  <label>Недель<input name="weeks" type="number" min="1" max="52" required value="4"></label>
+  <label>Основа плана<select name="source">${options([...cycles(state).map(c=>[c.start,period(c)]),['','Пустая неделя']],selected)}</select></label>
+  <p class="muted">Перенесётся последняя версия плана. Новые дни будут без результатов.</p>
+  <button class="primary">Создать цикл</button></form>`);
+}
+function libraryView(){
+ return `<div class="layout"><aside class="card"><small class="kicker">УПРАЖНЕНИЯ</small><h2>Библиотека</h2>
+ <label>Поиск<input id="search" type="search" value="${escape(search)}" placeholder="Название или замена"></label>
+ <label>Блок<select id="libraryBlock">${options([['','Все блоки'],...blocks.map(b=>[b,b])],libraryBlock)}</select></label>
+ ${cycleSelect()}<label>Добавлять в план на<select id="targetDay">${options(days.map((d,i)=>[i,d]),editDay)}</select></label>
+ ${button('＋ Новая карточка','createCard','','primary')}</aside><section id="catalog">${cards()}</section></div>`;
+}
+function media(item){
+ return (item.alternative?`<p>Замена · ${escape(item.alternative)}</p>`:'')+
+ (safeLink(item.link)?`<a href="${escape(item.link)}" target="_blank" rel="noopener noreferrer">Открыть материал ↗</a>`:'');
+}
+function cards(){
+ const list=library(state,selected).filter(e=>(!libraryBlock||libraryBlock===e.block)&&
+  [e.name,e.alternative].some(t=>t?.toLowerCase().includes(search.trim().toLowerCase())));
+ return `<div class="count">Найдено · ${list.length}</div>`+list.map(item=>{
+  const k=libraryKey(item);
+  const uses=planNow().filter(e=>libraryKey(e)===k&&e.active).map(e=>weekdays[e.day]);
+  return `<section class="card"><small class="kicker">${escape(item.block)}</small>
+   <h3>${escape(item.name)}</h3><p>${summary(item)}</p>
+   ${item.technique?`<p class="muted">${escape(item.technique)}</p>`:''}${media(item)}
+   <small>${uses.length?'В плане · '+[...new Set(uses)].join(', '):'Вне плана'}</small>
+   <div class="actions">${button('Карточка','card',k)}${button('＋ В план','useCard',k)}</div></section>`;
+ }).join('')+(list.length?'':'<p>Нет совпадений. Измените фильтр или создайте карточку.</p>');
+}
+function cardEditor(item){
+ pendingLibrary=item?structuredClone(item):null;
+ const e=item||{block:'Силовая часть',sets:'1'};
+ show(`<form id="cardForm"><h2>Карточка упражнения</h2>
+ <label>Название<input name="name" required ${item?'readonly':''} value="${escape(e.name)}"></label>
+ <label>Блок<select name="block">${options((item?[e.block]:blocks).map(b=>[b,b]),e.block)}</select></label>
+ ${targetFields(e)}
+ <label>Техника<textarea name="technique">${escape(e.technique)}</textarea></label>
+ <label>Замена<input name="alternative" value="${escape(e.alternative)}"></label>
+ <label>Ссылка на фото или видео<input type="url" pattern="https://.+" name="link" placeholder="https://" value="${escape(e.link)}"></label>
+ <p class="muted">Параметры для новых добавлений. Текущие цели в плане сохранятся.</p>
+ <button class="primary">Сохранить карточку</button>
+ ${item&&state.settings.library?.[libraryKey(item)]?button('Удалить свою карточку','deleteCard',libraryKey(item)):''}</form>`);
+}
+function targetFields(e){
+ return ['sets','goal','seconds'].map(k=>`<label>${properties[k]}<input name="${k}" ${k==='sets'?'type="number" min="1" max="99"':''} value="${escape(e[k])}"></label>`).join('');
+}
+function exportPanel(){
+ const c=active(), min=state.cycle[0],max=cycles(state).at(-1).end;
+ const dateInput=(id,title,d)=>`<label>${title}<input type="date" id="${id}" min="${min}" max="${max}" value="${d}"></label>`;
+ show(`<h2>Отчёт для ChatGPT</h2><p class="muted">План, подходы и динамика. Проверьте текст перед отправкой. Приложение ничего не отправляет в ChatGPT.</p>
+ <div class="actions">${button('Неделя','range','week')}${button('Цикл','range','cycle')}${button('Всё время','range','all')}</div>
+ <div class="fields">${dateInput('from','С',c.start)}${dateInput('to','По',c.end)}</div>
+ <label><input id="includeNotes" type="checkbox"> Включить технику, ощущения и заметки</label>
+ <textarea readonly aria-label="Предпросмотр" id="preview"></textarea>
+ <div class="actions">${button('Скопировать','copy','','primary')}<a role="button" class="save" id="reportFile" download>Скачать .txt</a></div>
+ <p id="result" role="status"></p><hr>
+ <h3>Весь дневник</h3><div class="actions"><a role="button" class="save" id="backupFile" download>Резервная копия JSON</a></div>
+ <label>Восстановить из копии JSON<input type="file" id="restore" accept=".json,application/json"></label>`);
+ download($('#backupFile'),JSON.stringify(diaryData(state),null,2),'json');
+ preview();
+}
+function preview(){
+ const box=$('#preview'),result=$('#result');
+ try{box.value=report(state,$('#from').value,$('#to').value,$('#includeNotes').checked);result.textContent=''}
+ catch(err){box.value='';result.textContent=err.message}
+ $('[data-act=copy]').disabled=!box.value;
+ const a=$('#reportFile');
+ a.hidden=!box.value;
+ if(box.value)download(a,box.value,'txt',$('#from').value+'_'+$('#to').value);
+}
+function editPlan(fn){const start=selected;return change(s=>{
+ const cycle=cycles(s).find(c=>c.start===start);
+ if(!cycle)throw Error('Цикл изменился. Откройте план снова.');
+ const before=current(cycle),plan=structuredClone(before);fn(plan);
+ if(JSON.stringify(plan)!==JSON.stringify(before))cycle.versions.push({time:new Date().toISOString(),plan});
 })}
 function summary(e){return [e.sets&&e.sets+' подх.',e.goal,e.seconds&&e.seconds+' с'].filter(Boolean).map(escape).join(' · ')}
 function setText(set){return Object.entries(set).filter(([,v])=>v!=='').map(([k,v])=>escape(labels[k])+' · '+escape(v)).join(' / ')}
@@ -36,8 +134,11 @@ function reference(r){
 }
 function exercise(e){
  let html=`<h3>${escape(e.name)}</h3><p>План · ${summary(e)||'—'}</p>${e.technique?`<p class="muted">${escape(e.technique)}</p>`:''}${e.feeling?`<p>${escape(e.feeling)}</p>`:''}`;
- if(e.sourceGoal && e.sourceGoal.replaceAll('–','-')!==String(e.goal).replaceAll('–','-') && e.sourceGoal!==e.seconds+' sec')
-  html+=`<p class="muted">Цель в XLSX · ${escape(e.sourceGoal)}</p>`;
+ const card=state.settings.library?.[libraryKey(e)];
+ if(card){
+  if(card.technique&&card.technique!==e.technique)html+='<p class="muted">'+escape(card.technique)+'</p>';
+  html+=media(card);
+ }
  if(e.block==='Разминка')return `<article>${html}</article>`;
  const date=dates[index],entry=state.entries[key(date,e.id)],past=history(state,e.id,date);
  html+=`<div class="ref">${past.length?'За предыдущие 14 дней'+past.map(reference).join(''):'Нет предыдущих записей за 14 дней'}</div>`;
@@ -46,49 +147,94 @@ function exercise(e){
   const set=entry?.sets[i]||{},fields=[...new Set([...metrics[e.block],...Object.keys(set)])];
   html+=`<p class="muted">Подход ${i+1}</p><div class="fields">${fields.map(k=>`<label>${labels[k]}<input inputmode="decimal" data-metric="${k}" data-set="${i}" value="${escape(set[k])}"></label>`).join('')}</div>`;
  }
- return `<article data-entry="${e.id}">${html}<div class="actions">${button('＋ Подход','set',e.id)}<label><input type="checkbox" data-done ${entry?.done?'checked':''}> Выполнено</label></div></article>`;
+ return `<article data-entry="${e.id}">${html}<div class="actions">${button('Один подход','oneSet',e.id,'primary')}${button('＋ Подход','set',e.id)}<label><input type="checkbox" data-done ${entry?.done?'checked':''}> Выполнено</label></div><input data-note aria-label="Заметка" placeholder="Заметка к упражнению" value="${escape(entry?.note)}"></article>`;
+}
+function dayItems(){
+ const date=dates[index],items=planNow().filter(e=>e.day===index%7&&e.active);
+ for(const entry of Object.values(state.entries))if(entry.date===date&&!items.some(e=>e.id===entry.id))items.push(entry.snapshot);
+ return items;
+}
+function completion(){
+ const items=dayItems().filter(e=>e.block!=='Разминка');
+ const done=items.filter(e=>state.entries[key(dates[index],e.id)]?.done).length;
+ return items.length?`<div class="row"><strong>Выполнено</strong><span>${done} из ${items.length}</span></div><progress value="${done}" max="${items.length}"></progress>`:'';
 }
 function workout(){
- const week=Math.floor(index/7),day=index%7,date=dates[index];
- let items=current(state).filter(e=>e.day===day&&e.active);
- for(const entry of Object.values(state.entries))if(entry.date===date&&!items.some(e=>e.id===entry.id))items.push(entry.snapshot);
- return `<section class="card"><label>Тренировочная неделя<select id="week">${options([0,1,2,3].map(w=>[w,`Неделя ${w+1} · ${short(dates[w*7])} — ${short(dates[w*7+6])}`]),week)}</select></label><div class="week">${days.map((d,i)=>`<button data-act="date" data-value="${week*7+i}" class="${i===day?'active':''}" aria-label="${d}"><b>${dates[week*7+i].slice(8)}</b><small>${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][i]}</small></button>`).join('')}</div></section><small class="kicker">НЕДЕЛЯ ${week+1} / 4</small><h2>${days[day]}, ${dateLabel(date)}</h2>`+
- (items.length?blocks.map(b=>{
- const group=items.filter(e=>e.block===b);if(!group.length)return '';
- return `<details data-group="${b}" ${openBlocks.has(b)?'open':''}><summary>${b}<span>${group.length} упр.</span></summary>${group.map(exercise).join('')}</details>`;
- }).join(''):'<section class="card">День отдыха</section>');
+ const week=Math.floor(index/7),day=index%7,date=dates[index],items=dayItems();
+ const weeks=Array.from({length:dates.length/7},(_,w)=>[w,`Неделя ${w+1} · ${short(dates[w*7])} — ${short(dates[w*7+6])}`]);
+ const calendar=days.map((d,i)=>{
+  const n=week*7+i,marked=Object.values(state.entries).some(e=>e.date===dates[n]&&(e.done||e.sets.some(filled)));
+  return `<button data-act="date" data-value="${n}" class="${i===day?'active':''} ${marked?'marked':''}" aria-label="${d}"><b>${dates[n].slice(8)}</b><small>${weekdays[i]}</small></button>`;
+ }).join('');
+ const groups=blocks.map(b=>{
+  const group=items.filter(e=>e.block===b);if(!group.length)return '';
+  return `<details data-group="${b}" ${openBlocks.has(b)?'open':''}><summary>${b}<span>${group.length} упр.</span></summary>${group.map(exercise).join('')}</details>`;
+ }).join('');
+ return `<div class="layout"><aside class="card">${cycleSelect()}<label>Тренировочная неделя<select id="week">${options(weeks,week)}</select></label>
+ <div class="week">${calendar}</div><div id="completion">${completion()}</div>
+ ${cycles(state).some(c=>c.start<=today&&today<=c.end)&&date!==today?button('Сегодня','jump',today):''}</aside>
+ <section><small class="kicker">НЕДЕЛЯ ${week+1} / ${weeks.length}</small><h2>${days[day]}, ${dateLabel(date)}</h2>
+ ${groups||(planNow().length?'<section class="card">День отдыха</section>':`<section class="card"><h3>Пустой план</h3><p>Если дневник уже есть на другом устройстве, войдите в тот же аккаунт.</p><div class="actions">${syncConfig?button('Синхронизация','syncOpen'):''}${button('Открыть план','tab',2)}</div></section>`)}</section></div>`;
+}
+function oneSet(id,position){
+ const item=dayItems().find(e=>e.id===id),date=dates[index],entry=state.entries[key(date,id)];
+ const count=Math.max(1,Number(item.sets)||0,entry?.sets.length||0);
+ const i=position??Array.from({length:count},(_,n)=>n).find(n=>!filled(entry?.sets[n]||{}))??count-1;
+ const previous=history(state,id,date).reverse().map(e=>e.sets[i]).find(set=>set&&filled(set));
+ const base=entry?.sets[i]||{};
+ quick={id,i,count,date,base:structuredClone(base)};
+ const fields=metrics[item.block].map(k=>{
+  const step={load:0.5,distance:0.1}[k]||1;
+  return `<label for="q-${k}">${labels[k]}</label><div class="stepper">
+  ${button('−','step',-step)}<input id="q-${k}" name="${k}" inputmode="decimal" value="${escape(base[k])}" placeholder="${escape(previous?.[k]||'—')}">${button('＋','step',step)}</div>`;
+ }).join('');
+ show(`<form id="quick"><small class="kicker">ПОДХОД ${i+1} ИЗ ${count}</small><h2>${escape(item.name)}</h2>
+ <p>План · ${summary(item)}</p>${previous?`<p class="ref">Ранее · ${setText(previous)}</p>${button('Повторить прошлый результат','repeat')}`:''}
+ ${fields}<p id="quickError" role="status"></p><div class="actions">
+ ${i?button('Назад','quickPrev'):''}<button class="primary" type="submit">${i+1<count?'Записать и дальше':'Завершить упражнение'}</button></div></form>`);
+ quick.previous=previous;
 }
 function progress(){
- const all=Object.values(state.entries).filter(e=>e.done||e.sets.some(filled));
+ const all=Object.values(state.entries).filter(e=>dates.includes(e.date)&&(e.done||e.note||e.sets.some(filled)));
  const group=all.filter(e=>!filterBlock||e.snapshot.block===filterBlock);
  const choices=[...new Set(group.map(e=>e.snapshot.name))].sort();
  const list=group.filter(e=>!filterExercise||e.snapshot.name===filterExercise);
  const activeDates=[...new Set(list.map(e=>e.date))].sort().reverse();
  const stats=[[activeDates.length,'Дней с записями'],[new Set(list.map(e=>e.snapshot.name)).size,'Упражнений с записями'],[list.reduce((n,e)=>n+e.sets.filter(filled).length,0),'Записано подходов']];
- return `<section class="card"><h2>Прогресс тренировок</h2><label>Блок<select id="filterBlock">${options([['','Все блоки'],...blocks.slice(1).map(b=>[b,b])],filterBlock)}</select></label><label>Упражнение<select id="filterExercise">${options([['','Все упражнения'],...choices.map(b=>[b,b])],filterExercise)}</select></label><div class="stats">${stats.map(([n,s])=>`<div><b>${n}</b>${s}</div>`).join('')}</div>`+
- activeDates.map(d=>`<div class="row group"><strong>${days[dates.indexOf(d)%7]}, ${dateLabel(d)}</strong>${button('Открыть день','jump',d)}</div>`+list.filter(e=>e.date===d).map(e=>`<article><small>${escape(e.snapshot.block)}</small><h3>${escape(e.snapshot.name)}</h3>${e.sets.map((set,i)=>filled(set)?`<p>Подход ${i+1} · ${setText(set)}</p>`:'').join('')}${e.done?'Выполнено':''}</article>`).join('')).join('')+(!list.length?'<p class="muted">Записей пока нет.</p>':'')+'</section>';
+ return `<section class="card"><h2>Прогресс тренировок</h2><div class="filters">${cycleSelect()}<label>Блок<select id="filterBlock">${options([['','Все блоки'],...blocks.slice(1).map(b=>[b,b])],filterBlock)}</select></label><label>Упражнение<select id="filterExercise">${options([['','Все упражнения'],...choices.map(b=>[b,b])],filterExercise)}</select></label></div><div class="stats">${stats.map(([n,s])=>`<div><b>${n}</b>${s}</div>`).join('')}</div>`+
+ activeDates.map(d=>`<div class="row group"><strong>${days[dates.indexOf(d)%7]}, ${dateLabel(d)}</strong>${button('Открыть день','jump',d)}</div>`+list.filter(e=>e.date===d).map(e=>`<article><small>${escape(e.snapshot.block)}</small><h3>${escape(e.snapshot.name)}</h3>${e.sets.map((set,i)=>filled(set)?`<p>Подход ${i+1} · ${setText(set)}</p>`:'').join('')}${e.done?'Выполнено':''}<p>${escape(e.note)}</p></article>`).join('')).join('')+(!list.length?'<p class="muted">Записей пока нет.</p>':'')+'</section>';
 }
 function planView(){
- const plan=current(state),items=plan.filter(e=>e.day===editDay);
- return `<section class="card"><h3>Тренировочные дни</h3><div class="strip">${days.map((d,i)=>plan.some(e=>e.day===i)||i===editDay?button(d,'editDay',i,i===editDay?'active':''):'').join('')}</div>${plan.some(e=>e.day===6)?'':button('＋ Добавить день','addDay')}</section><section class="card"><h3>Версия плана · ${version(state.versions.length-1)}</h3></section><section class="card"><div class="row"><div><small class="kicker">ТРЕНИРОВОЧНЫЙ ДЕНЬ</small><h2>${days[editDay]}</h2></div>${button('＋ Упражнение','new','','primary')}</div><p>Упражнений · ${items.length}</p>${items.map((e,i)=>`<div class="list" draggable="true" data-order="${e.id}"><strong>${escape(e.name)}</strong><p class="muted">${summary(e)}${e.active?'':' · Отключено'}</p><div class="controls">${button('Изменить','edit',e.id)}${i?button('↑','up',e.id):''}${i<items.length-1?button('↓','down',e.id):''}${button('Удалить','remove',e.id)}</div></div>`).join('')}</section>`;
+ const plan=planNow(),items=plan.filter(e=>e.day===editDay);
+ return `<div class="layout"><aside class="card">${cycleSelect()}${button('＋ Новый цикл','cycleNew')}
+ <h3>Дни недели</h3><div class="strip">${days.map((d,i)=>button(d+' · '+plan.filter(e=>e.day===i&&e.active).length,'editDay',i,i===editDay?'active':'')).join('')}</div>
+ <small>Версия плана · ${version(active().versions.length-1)}</small>
+ <div class="actions">${button('Сравнение','tab',4)}${button('Журнал','tab',5)}</div></aside>
+ <section class="card"><small class="kicker">ПЛАН · ${items.length} УПР.</small><h2>${days[editDay]}</h2>
+ <div class="actions">${button('＋ Упражнение','new','','primary')}${button('Из библиотеки','pick')}</div>
+ ${items.map((e,i)=>`<div class="list" draggable="true" data-order="${e.id}"><div><small>${escape(e.block)}</small><strong>${escape(e.name)}</strong><p class="muted">${summary(e)}${e.active?'':' · Отключено'}</p></div><div class="controls">${button('Изменить','edit',e.id)}${i?button('↑','up',e.id):''}${i<items.length-1?button('↓','down',e.id):''}${button('Удалить','remove',e.id)}</div></div>`).join('')}</section></div>`;
 }
 function compare(){
- const last=state.versions.length-1,choices=state.versions.map((_,i)=>[i,version(i)]);
+ const last=active().versions.length-1,choices=active().versions.map((_,i)=>[i,version(i)]);
  const a=comparison==='base'?0:comparison==='prev'?Math.max(0,last-1):Math.min(compareA??0,last),b=comparison==='custom'?Math.min(compareB??last,last):last;
- const diff=differences(state.versions[a].plan,state.versions[b].plan);
+ const diff=differences(active().versions[a].plan,active().versions[b].plan);
  return `<section class="card"><h2>Сравнение версий</h2><label>Что сравнить<select id="comparison">${options([['prev','Предыдущая и текущая версии'],['base','Исходная и текущая версии'],['custom','Выбрать версии']],comparison)}</select></label>${comparison==='custom'?`<div class="fields"><label>Из версии<select id="compareA">${options(choices,a)}</select></label><label>С версией<select id="compareB">${options(choices,b)}</select></label></div>`:''}<p>${version(a)} → ${version(b)}</p><hr>${diff.map(line=>`<p>${escape(line)}</p>`).join('')||'Изменений нет.'}</section>`;
 }
-function journal(){return `<section class="card"><h2>Журнал изменений</h2>${state.versions.map((v,i)=>`<article><h3>${version(i)} · ${new Date(v.time).toLocaleString('ru')}</h3>${i?differences(state.versions[i-1].plan,v.plan).map(l=>`<p>${escape(l)}</p>`).join(''):'Исходная программа'}</article>`).reverse().join('')}</section>`}
+function journal(){return `<section class="card"><h2>Журнал изменений</h2>${active().versions.map((v,i)=>`<article><h3>${version(i)} · ${new Date(v.time).toLocaleString('ru')}</h3>${i?differences(active().versions[i-1].plan,v.plan).map(l=>`<p>${escape(l)}</p>`).join(''):'Исходная программа'}</article>`).reverse().join('')}</section>`}
 function render(){
  pendingRedraw=false;
- $('nav').innerHTML=tabs.map((t,i)=>`<button data-act="tab" data-value="${i}" aria-current="${i===tab}">${['▦','⌁','▤','◫','◴'][i]} ${t}</button>`).join('');
- view.innerHTML=[workout,progress,planView,compare,journal][tab]();
+ if(!cycles(state).some(c=>c.start===selected))selectCycle();
+ $('nav').innerHTML=tabs.slice(0,4).map((t,i)=>`<button data-act="tab" data-value="${i}" aria-current="${i===(tab>3?2:tab)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[i]}"/></svg> ${t}</button>`).join('');
+ view.innerHTML=[workout,progress,planView,libraryView,compare,journal][tab]();
+ if(tab>3)view.insertAdjacentHTML('afterbegin','<div class="actions">'+button('← К плану','tab',2)+button(tab===4?'Журнал':'Сравнение','tab',tab===4?5:4)+'</div>');
 }
-function show(html){$('#dialogBody').innerHTML=html;if(!modal.open)modal.showModal()}
+function show(html){modal.scrollTop=0;$('#dialogBody').innerHTML=html;if(!modal.open)modal.showModal()}
 function cloudState(updated){
  const changed=!sameValue(diaryData(state),diaryData(updated));
+ const firstTransfer=!state.versions[0].plan.length&&state.versions.length===1&&!state.settings.cycles;
  state=updated;
  if(!changed)return;
+ if(firstTransfer)selectCycle();
  if(view.contains(document.activeElement)&&document.activeElement.matches('input,textarea')){
   pendingRedraw=true;
  }else render();
@@ -99,9 +245,11 @@ view.addEventListener('focusout',()=>setTimeout(()=>{
 
 function describeConflict({path,here,there}){
  const [section,record,part,set,field]=path;
+ if(section==='settings'&&record==='library')return 'Библиотека · '+part;
+ if(section==='settings'&&record==='cycles')return 'Планы следующих циклов';
  if(section==='entries'){
   const [date,id]=record.split('|');
-  const name=state.entries[record]?.snapshot.name||current(state).find(item=>item.id===id)?.name||id;
+  const name=state.entries[record]?.snapshot.name||planNow().find(item=>item.id===id)?.name||id;
   const suffix=part==='sets'&&set!==undefined?' · Подход '+(Number(set)+1)+(field?' · '+labels[field]:''):'';
   return date+' · '+name+suffix+(part==='done'?' · Выполнено':'');
  }
@@ -134,7 +282,9 @@ function cloudStatus(next){
  const previous=syncStatus;
  syncStatus=next;
  const control=$('#syncControl');
- control.textContent=next.kind==='conflict'?'Разрешить расхождения':'Синхронизация';
+ control.dataset.status=next.kind;
+ control.textContent=next.kind==='conflict'?'Разрешить расхождения':next.kind==='ready'?'Синхронизировано':next.kind==='offline'?'Без сети':'Синхронизация';
+ control.title=next.message;
  $('#syncNotice').textContent=next.message;
  if(!$('#syncPanel')||!modal.open)return;
  if(previous?.email!==next.email||!sameValue(previous?.conflicts,next.conflicts))showSync();
@@ -154,23 +304,62 @@ document.addEventListener('submit',async ev=>{
   $('#syncMessage').textContent=error.status===400||error.status===401?'Проверьте почту и пароль.':error.message;
  }finally{submit.disabled=false}
 });
+document.addEventListener('submit',async ev=>{
+ const form=ev.target;
+ if(!['quick','newCycle','cardForm'].includes(form.id))return;
+ ev.preventDefault();
+ const data=Object.fromEntries(new FormData(form)),submit=form.querySelector('button.primary');
+ submit.disabled=true;
+ try{
+  if(form.id==='quick'){
+   const {id,i,count,base,date}=quick;
+   if(date!==dates[index])throw Error('День изменился. Откройте подход заново.');
+   if(!filled(data)||Object.values(data).some(v=>v&&!/^-?\d+([.,]\d+)?$/.test(v))){
+    $('#quickError').textContent='Введите числовой результат хотя бы в одном поле.';return;
+   }
+   await record(id,entry=>{
+    if(!sameValue(entry.sets[i]||{},base))throw Error('Подход изменился. Откройте его заново.');
+    while(entry.sets.length<=i)entry.sets.push({});
+    entry.sets[i]={...base,...data};
+    if(i+1===count)entry.done=true;
+   });
+   if(i+1<count){oneSet(id,i+1);return}
+  }else if(form.id==='newCycle'){
+   await change(s=>addCycle(s,data.start,Number(data.weeks),data.source),false);
+   selectCycle(data.start);render();
+  }else{
+   const item={id:pendingLibrary?.id||crypto.randomUUID(),day:0,active:true,feeling:'',...data,name:data.name.trim()};
+   if(!item.name||item.link&&!safeLink(item.link))throw Error('Проверьте название и ссылку.');
+   const k=libraryKey(item);
+   await change(s=>{
+    const found=library(s,selected).find(e=>libraryKey(e)===k);
+    if(!pendingLibrary&&found)throw Error('Такая карточка уже есть в библиотеке.');
+    if(pendingLibrary&&!sameValue(found,pendingLibrary))throw Error('Карточка изменилась. Откройте её снова.');
+    (s.settings.library??={})[k]=item;
+   },false);
+   search=item.name;libraryBlock=item.block;render();
+  }
+  modal.close();
+ }catch(err){alert(err.message)}finally{submit.disabled=false}
+});
 function editor(item){
+ editingCycle=selected;
  editBaseline=structuredClone(item);
- show(`<form id="editor"><h2>${item.id?'Редактирование':'Новое упражнение'}</h2><label>Название<input name="name" required value="${escape(item.name)}"></label><label>Тренировочный блок<select name="block">${options(blocks.map(b=>[b,b]),item.block)}</select></label>${['sets','goal','seconds'].map(k=>`<label>${properties[k]}<input name="${k}" ${k==='sets'?'type="number" min="1" max="99"':''} value="${escape(item[k])}"></label>`).join('')}${['technique','feeling'].map(k=>`<label>${properties[k]}<textarea name="${k}">${escape(item[k])}</textarea></label>`).join('')}<label><input name="active" type="checkbox" ${item.active?'checked':''}> Включено в программу</label><button class="primary">Сохранить</button></form>`);
+ show(`<form id="editor"><h2>${item.id?'Редактирование':'Новое упражнение'} · ${days[item.day]}</h2><label>Название<input name="name" required value="${escape(item.name)}"></label><label>Тренировочный блок<select name="block">${options(blocks.map(b=>[b,b]),item.block)}</select></label>${targetFields(item)}${['technique','feeling'].map(k=>`<label>${properties[k]}<textarea name="${k}">${escape(item[k])}</textarea></label>`).join('')}<label><input name="active" type="checkbox" ${item.active?'checked':''}> Включено в программу</label><button class="primary">Сохранить</button></form>`);
 }
 document.addEventListener('submit',async ev=>{
  if(ev.target.id!=='editor')return;ev.preventDefault();
  const form=new FormData(ev.target),base=editBaseline;
  const item={...base,...Object.fromEntries(form),active:form.has('active'),name:form.get('name').trim(),id:base.id||crypto.randomUUID()};
- if(!item.name)return;
+ if(!item.name||editingCycle!==selected){alert('Проверьте название и выбранный цикл.');return}
  try{await editPlan(plan=>{
  const i=plan.findIndex(e=>e.id===base.id);
  if(base.id && JSON.stringify(plan[i])!==JSON.stringify(base))throw Error('Упражнение изменено в другой вкладке. Откройте его снова.');
  if(i<0)plan.push(item);else plan[i]=item;
- });modal.close()}catch(e){fail(e)}
+ });if(tab===3){tab=2;render();window.scrollTo(0,0)}modal.close()}catch(e){alert(e.message)}
 });
 function record(id,transform,redraw=true){
- const date=dates[index],snapshot=current(state).find(e=>e.id===id)||state.entries[key(date,id)]?.snapshot;
+ const date=dates[index],snapshot=planNow().find(e=>e.id===id)||state.entries[key(date,id)]?.snapshot;
  return change(s=>{
  const k=key(date,id),entry=s.entries[k]??={id,date,snapshot:structuredClone(snapshot),done:false,sets:[]};
  transform(entry,snapshot);
@@ -185,22 +374,32 @@ document.addEventListener('dragover',e=>{if(drag)e.preventDefault()});
 document.addEventListener('drop',e=>{e.preventDefault();const dest=e.target.closest('[data-order]')?.dataset.order;if(drag&&dest)reorder(drag,dest).catch(fail);drag=null});
 view.addEventListener('toggle',e=>{const b=e.target.dataset.group;if(b&&e.target.isConnected){if(e.target.open)openBlocks.add(b);else openBlocks.delete(b)}},true);
 document.addEventListener('input',e=>{
- const field=e.target;if(!field.dataset.metric)return;
+ const field=e.target;
+ if(field.id==='search'){search=field.value;$('#catalog').innerHTML=cards();return}
+ if(field.hasAttribute('data-note')){
+  const note=field.value;
+  record(field.closest('article').dataset.entry,entry=>{entry.note=note},false).catch(fail);return;
+ }
+ if(!field.dataset.metric)return;
  const i=Number(field.dataset.set),k=field.dataset.metric,v=field.value;
  record(field.closest('article').dataset.entry,entry=>{while(entry.sets.length<=i)entry.sets.push({});entry.sets[i][k]=v},false).catch(fail);
 });
 document.addEventListener('change',async e=>{try{
  const el=e.target,v=el.value;
- if(el.hasAttribute('data-done')){const checked=el.checked;await record(el.closest('article').dataset.entry,entry=>{entry.done=checked},false);return}
+ if(el.hasAttribute('data-done')){const checked=el.checked;await record(el.closest('article').dataset.entry,entry=>{entry.done=checked},false);if($('#completion'))$('#completion').innerHTML=completion();return}
  if(el.id==='restore'){
   if(!el.files.length)return;
   const data=JSON.parse(await el.files[0].text());if(!validBackup(data))throw Error('Файл не является резервной копией этого цикла.');
   const question=syncStatus?.email?'Заменить дневник резервной копией и применить изменения при синхронизации?':'Заменить дневник на этом устройстве данными резервной копии?';
   if(!confirm(question))return;
   state=await transaction(db,s=>({...diaryData(data),sync:s.sync}));
-  compareA=compareB=undefined;comparison='prev';filterBlock=filterExercise='';modal.close();render();statusText();sync?.schedule();return;
+  selectCycle();filterBlock=filterExercise='';modal.close();render();statusText();sync?.schedule();return;
  }
  switch(el.id){
+ case 'from':case 'to':case 'includeNotes':preview();return;
+ case 'targetDay':editDay=Number(v);return;
+ case 'libraryBlock':libraryBlock=v;break;
+ case 'cycle':selectCycle(v);filterBlock=filterExercise='';break;
  case 'week':index=Number(v)*7+index%7;break;
  case 'filterBlock':filterBlock=v;filterExercise='';break;
  case 'filterExercise':filterExercise=v;break;
@@ -210,37 +409,80 @@ document.addEventListener('change',async e=>{try{
  default:return;
  }render()
  }catch(err){fail(err);if(modal.open)alert(err.message)}});
+modal.addEventListener('close',()=>{for(const a of modal.querySelectorAll('a[download]'))URL.revokeObjectURL(a.href)});
 $('#close').onclick=()=>modal.close();
-$('#backup').onclick=()=>show(`<h2>Скачать таблицу</h2><div class="actions">${button('Excel (.xlsx)','xlsx')}${button('CSV','csv')}${button('Резервная копия JSON','json')}${sync?button('Синхронизация','syncOpen'):''}</div><hr><label>Восстановить из копии JSON<input type="file" id="restore" accept=".json,application/json"></label>`);
+$('#backup').onclick=async()=>{state=await transaction(db);exportPanel()};
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;
  const {act,value}=b.dataset;
  try{switch(act){
- case 'tab':tab=Number(value);render();$('nav [aria-current=true]').scrollIntoView({block:'nearest',inline:'nearest'});return;
- case 'jump':tab=0;index=dates.indexOf(value);break;
+ case 'cycleNew':newCycle();return;
+ case 'pick':search=libraryBlock='';tab=3;window.scrollTo(0,0);break;
+ case 'deleteCard':
+  if(confirm('Удалить сохранённую карточку? Упражнения из плана останутся в библиотеке.')){
+   await change(s=>{
+    if(!sameValue(s.settings.library?.[value],pendingLibrary))throw Error('Карточка изменилась. Откройте её снова.');
+    delete s.settings.library[value];
+   });
+   modal.close();
+  }
+  return;
+ case 'createCard':cardEditor();return;
+ case 'card':case 'useCard':{
+  const item=library(state,selected).find(e=>libraryKey(e)===value);
+  if(!item)throw Error('Карточка изменилась. Откройте библиотеку снова.');
+  if(act==='card')cardEditor(item);
+  else{
+   const {name,block,sets,goal,seconds,technique}=item;
+   editor({name,block,sets,goal,seconds,technique,day:editDay,active:true,feeling:''});
+  }
+  return;
+ }
+ case 'oneSet':oneSet(value);return;
+ case 'quickPrev':oneSet(quick.id,quick.i-1);return;
+ case 'repeat':{
+  for(const field of modal.querySelectorAll('.stepper input'))field.value=quick.previous[field.name]??'';
+  return;
+ }
+ case 'step':{
+  const field=b.parentElement.querySelector('input');
+  const n=Number((field.value||quick.previous?.[field.name]||'0').replace(',','.'))+Number(value);
+  field.value=String(Number((Number.isFinite(n)?n:0).toFixed(3))).replace('.',',');return;
+ }
+ case 'range':{
+  const week=Math.floor(index/7)*7;
+  $('#from').value=value==='week'?dates[week]:value==='cycle'?selected:state.cycle[0];
+  $('#to').value=value==='week'?dates[week+6]:value==='cycle'?active().end:cycles(state).at(-1).end;
+  preview();return;
+ }
+ case 'copy':{
+  try{await navigator.clipboard.writeText($('#preview').value);$('#result').textContent='Скопировано. Вставьте текст в чат.'}
+  catch{$('#preview').select();$('#result').textContent='Выделенный текст можно скопировать вручную.'}
+  return;
+ }
+
+ case 'tab':
+  if(tab===0&&[2,3].includes(Number(value)))editDay=index%7;
+  tab=Number(value);render();window.scrollTo(0,0);return;
+ case 'jump':if(!dates.includes(value))selectCycle();tab=0;index=dates.indexOf(value);window.scrollTo(0,0);break;
  case 'date':index=Number(value);break;
  case 'editDay':editDay=Number(value);break;
- case 'addDay':editDay=6;editor({day:6,active:true,block:'Силовая часть',sets:'1'});return;
  case 'new':editor({day:editDay,active:true,block:'Силовая часть',sets:'1'});return;
- case 'edit':editor(current(state).find(e=>e.id===value));return;
+ case 'edit':editor(planNow().find(e=>e.id===value));return;
  case 'set':await record(value,(entry,item)=>{while(entry.sets.length<Math.max(1,Number(item.sets)))entry.sets.push({});entry.sets.push({})});return;
  case 'remove':if(confirm('Удалить упражнение из плана? Записанные результаты сохранятся.'))await editPlan(p=>{const i=p.findIndex(e=>e.id===value);if(i>=0)p.splice(i,1)});return;
- case 'up':case 'down':{const list=current(state).filter(e=>e.day===editDay),i=list.findIndex(e=>e.id===value);await reorder(value,list[i+(act==='up'?-1:1)].id);return}
+ case 'up':case 'down':{const list=planNow().filter(e=>e.day===editDay),i=list.findIndex(e=>e.id===value);await reorder(value,list[i+(act==='up'?-1:1)].id);return}
  case 'syncOpen':showSync();return;
  case 'syncNow':await sync.run();return;
  case 'syncOut':await sync.signOut();return;
- case 'xlsx':case 'csv':case 'json':{const fresh=await transaction(db);download(act==='xlsx'?xlsx(fresh):act==='csv'?csv(fresh):JSON.stringify(diaryData(fresh),null,2),act);return}
- }render()}catch(err){fail(err)}
+
+ }render()}catch(err){fail(err);alert(err.message)}
 });
 async function start(){
  db=await database();state=await transaction(db);
- if(!state){
-  const res=await fetch('./private/seed.json');if(!res.ok&&res.status!==404)throw Error('Не удалось загрузить исходный план.');
-  const seed=res.ok?await res.json():undefined;
-  state=await transaction(db,s=>s||initial(seed));
- }
- render();statusText();
+ if(!state)state=await transaction(db,s=>s||initial());
+ selectCycle();render();statusText();
  if(syncConfig){
-  status.insertAdjacentHTML('afterend','<section class="actions"><button id="syncControl" data-act="syncOpen">Синхронизация</button><span id="syncNotice" class="muted" role="status"></span></section>');
+  $('#syncControl').hidden=false;
   sync=createSync(syncConfig,db,{onState:cloudState,onStatus:cloudStatus});
   sync.start();
  }

@@ -20,7 +20,8 @@ export function mergeDiary(base, local, cloud, choices = []) {
     if (sameValue(here, there)) return here;
     if (sameValue(here, before)) return there;
     if (sameValue(there, before)) return here;
-    if (path[0] === 'entries' && here && there && typeof here === 'object' && typeof there === 'object' && !path.includes('snapshot')) {
+    const settingsMap = path[0] === 'settings' && (path.length === 1 || (path.length === 2 && path[1] === 'library'));
+    if ((settingsMap || path[0] === 'entries') && here && there && typeof here === 'object' && typeof there === 'object' && !path.includes('snapshot')) {
       const pairs = [];
       const common = before || {};
       for (const key of new Set([...Object.keys(here), ...Object.keys(there), ...Object.keys(common)])) {

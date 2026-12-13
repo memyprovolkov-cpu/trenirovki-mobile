@@ -97,6 +97,10 @@ export function createSync(config, db, {onState, onStatus}) {
             status('conflict','Выберите, какие значения сохранить.');
             return;
           }
+          if (!validBackup(merged.data)) {
+            status('error','Проверьте даты циклов и записей. Данные сохранены на устройстве.');
+            return;
+          }
           if (!row || !sameValue(merged.data,row.payload)) {
             const revision = crypto.randomUUID();
             const payload = {revision,payload:merged.data};
@@ -116,7 +120,7 @@ export function createSync(config, db, {onState, onStatus}) {
           let concurrentConflict = false;
           const updated = await transaction(db,current => {
             const next = mergeDiary(local,diaryData(current),merged.data);
-            if (next.conflicts.length) {
+            if (next.conflicts.length || !validBackup(next.data)) {
               concurrentConflict = true;
               return current;
             }
