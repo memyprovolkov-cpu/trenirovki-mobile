@@ -396,3 +396,15 @@ main:has(.program-board){max-width:1550px}
  .build-bar button{flex:auto}
  .build-bar select{width:100%;flex-basis:100%}
 }
+.metric-cell{min-width:0}
+.metric-cell small:not(:empty){display:block;font-size:12px;line-height:1.3;color:var(--quiet);margin-top:3px;overflow-wrap:anywhere}
+.fields.set-row:has(.metric-cell small:not(:empty)){align-items:start}
+.fields.set-row:has(.metric-cell small:not(:empty))>span{display:grid;align-items:center;min-height:44px}
+.repeat-line{margin-top:8px}
+.repeat-line button{width:100%;border:1px solid var(--warmLine);color:var(--accent);background:var(--tint)}
+.repeat-line small:not([hidden]){display:block;margin:6px 0}
+.set-row input[data-offer]{border:1px dashed var(--accent);background:var(--tint)}
+.set-row input[data-offer]::placeholder{opacity:1;color:var(--accent);font-weight:500}
+.scope-note{align-self:center}
+.cycle-list .row{padding:14px 0;border-top:1px solid var(--line);font-size:14px}
+.cycle-list .row button{flex-shrink:0}

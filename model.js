@@ -113,6 +113,32 @@ export function writeMetric(entry,i,k,value){
   entry.done=false;
  }
 }
+export function lastWorkout(state,item,date){
+ const k=libraryKey(item);
+ let last;
+ for(const entry of Object.values(state.entries)){
+  if(entry.date>=date||entry.date<last?.date||libraryKey(entry.snapshot)!==k)continue;
+  if(!entry.sets.some(set=>readySet(set,item.block)))continue;
+  if(entry.date!==last?.date||entry.id===item.id)last=entry;
+ }
+ return last;
+}
+export function suggestions(item,entry,previous,i){
+ const source=previous?.sets[i],set=entry?.sets[i]||{};
+ if(!source||entry?.done||checkedSet(entry,i)||!readySet(source,item.block))return {};
+ return Object.fromEntries(metrics[item.block].filter(k=>!nonempty(set[k])&&nonempty(source[k])&&
+  !(k==='load'&&entry?.pendingLoads?.[i])).map(k=>[k,source[k]]));
+}
+export function confirmSuggestions(entry,item,i,proposed){
+ if(checkedSet(entry,i)||entry.done)throw Error('Подход уже отмечен. Обновите тренировку.');
+ const set=entry.sets[i]||{};
+ for(const [k,v] of Object.entries(proposed)){
+  if(!metrics[item.block].includes(k)||nonempty(set[k])||k==='load'&&entry.pendingLoads?.[i])
+   throw Error('Данные подхода изменились. Проверьте значения.');
+  writeMetric(entry,i,k,v);
+ }
+ changeCheck(entry,item,i);
+}
 export function copyLoads(entry,item){
  let previous='',count=0;
  for(let i=0;i<setCount(item,entry);i++){

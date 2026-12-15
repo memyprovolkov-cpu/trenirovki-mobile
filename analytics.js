@@ -1,6 +1,13 @@
-import {filled,libraryKey} from './model.js';
+import {cycles,current,offset,filled,libraryKey} from './model.js';
 
 export const measures={
+ repsMean:['Повторения за день','повт.'],
+ volumeMean:['Объём за день, кг','кг'],
+ minutesMean:['Минуты за день','мин'],
+ distanceMean:['Дистанция за день, км','км'],
+ practiceMean:['Практика за день, мин','мин'],
+ attemptsMean:['Попытки за день','попыток'],
+ setsMean:['Подходы за день','подх.'],
  sets:['Записанные подходы','подх.'],
  days:['Дни с результатами','дн.'],
  done:['Выполнено упражнений','упр.'],
@@ -82,6 +89,26 @@ export function analytics(diary,dates,plan,block='',exercise=''){
  const keys=[...specific,'sets','done','days'];
  const exercises=new Set(rows.filter(r=>r.done||r.values.length).map(e=>libraryKey(e.snapshot))).size;
  return {choices,selected,group,keys,days,weeks,summary,exercises};
+}
+
+export function cycleAnalytics(state,block='',exercise=''){
+ const list=cycles(state);
+ const ranges=list.map(c=>Array.from({length:1+(Date.parse(c.end)-Date.parse(c.start))/86400000},(_,i)=>offset(c.start,i)));
+ const plan=list.flatMap(current);
+ const all=analytics(state,ranges.flat(),plan,block,exercise);
+ const averages=['reps','volume','minutes','distance','practice','attempts','sets'];
+ const weeks=list.map((c,index)=>{
+  // Keep the selected exercise in the filter even in cycles where it is absent.
+  const data=analytics(state,ranges[index],all.selected?[{...all.selected,active:true}]:[],block,exercise);
+  const point={date:c.start,end:c.end,index,...data.summary};
+  for(const metric of averages){
+   const count=data.days.filter(d=>d[metric]!=null).length;
+   point[metric+'Mean']=count?point[metric]/count:null;
+  }
+  return point;
+ });
+ const keys=all.keys.filter(k=>k!=='done').flatMap(k=>averages.includes(k)?[k,k+'Mean']:[k]);
+ return {...all,weeks,keys,byCycle:true};
 }
 
 // One comparable result per exercise, condition and date. Result values come

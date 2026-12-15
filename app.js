@@ -1,7 +1,7 @@
 import {createBuilder} from './builder.js';
 import {parseProposal,applyProposal} from './exchange.js';
-import {analytics,measures,personalRecords} from './analytics.js';
-import {weekItem,weekText,removeExtraSet,checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
+import {cycleAnalytics,analytics,measures,personalRecords} from './analytics.js';
+import {lastWorkout,suggestions,confirmSuggestions,weekItem,weekText,removeExtraSet,checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
 import {download,report} from './export.js';
 import {syncConfig} from './sync-config.js';
 import {createSync} from './sync.js';
@@ -281,8 +281,34 @@ async function restoreSet(){
   s.entries[action.k]={...action.snapshot,setRevision:crypto.randomUUID()};
  });
 }
-function setGrid(item,entry,past){
- const prev=past.filter(r=>r.sets.some(filled)).at(-1);
+function setDelta(k,old,value){
+ const n=v=>typeof v==='string'&&/^[+-]?\d+([.,]\d+)?$/.test(v.trim())?Number(v.replace(',','.')):NaN;
+ const a=n(old),b=n(value);
+ if(!Number.isFinite(a)||!Number.isFinite(b))return '';
+ const diff=delta(a,b);
+ return diff==='0'?'=':diff+' '+compactLabels[k].toLowerCase();
+}
+function resetSuggestion(field){
+ delete field.dataset.offer;
+ field.placeholder='—';
+}
+function offerPrevious(article){
+ const date=dates[index],id=article.dataset.entry,item=dayItems().find(e=>e.id===id);
+ const previous=lastWorkout(state,item,date),entry=state.entries[key(date,id)];
+ const fields=article.querySelectorAll('[data-metric]');
+ const clear=!!article.querySelector('[data-offer]');
+ for(const field of fields){
+  const i=+field.dataset.set,k=field.dataset.metric;
+  const suggestion=suggestions(item,entry,previous,i)[k];
+  if(clear)resetSuggestion(field);
+  else if(!field.value&&suggestion){
+   field.dataset.offer=suggestion;field.placeholder=suggestion;
+  }
+ }
+ updateCard(article,clear?'Подсказки убраны.':article.querySelector('[data-offer]')?'':'Нет пустых полей для подстановки.');
+}
+function setGrid(item,entry,past,previous){
+ const prev=previous||past.filter(r=>r.sets.some(filled)).at(-1);
  const fields=[...new Set([...metrics[item.block],...(entry?.sets||[]).flatMap(Object.keys)])];
  const total=setCount(item,entry);
  const done=Array.from({length:total},(_,i)=>checkedSet(entry,i)).filter(Boolean).length;
@@ -299,7 +325,7 @@ function setGrid(item,entry,past){
    fields.filter(k=>old[k]!=null&&old[k]!=='').map(k=>escape(old[k])+' '+compactLabels[k].toLowerCase()).join(' / ')||'—';
   const fieldsHtml=fields.map((k,column)=>{
    const pending=k==='load'&&entry?.pendingLoads?.[i]&&!set.load;
-   return `<input aria-label="${labels[k]}, подход ${i+1}" inputmode="decimal" enterkeyhint="${i+1===total&&column+1===fields.length?'done':'next'}" placeholder="—" data-metric="${k}" data-set="${i}" value="${escape(pending?entry.pendingLoads[i]:set[k])}" ${pending?'class="pending"':''}>`;
+   return `<div class="metric-cell"><input data-old="${escape(old[k])}" aria-label="${labels[k]}, подход ${i+1}" inputmode="decimal" enterkeyhint="${i+1===total&&column+1===fields.length?'done':'next'}" placeholder="—" data-metric="${k}" data-set="${i}" value="${escape(pending?entry.pendingLoads[i]:set[k])}" ${pending?'class="pending"':''}><small>${setDelta(k,old[k],set[k])}</small></div>`;
   }).join('');
   if(i>=Math.max(1,Number(item.sets)||0))html+=`<div class="extra-set row"><small>Дополнительный</small>${button('Удалить подход '+(i+1),'deleteSet',i)}</div>`;
   html+=`<div class="fields set-row"><span>${i+1}</span><span class="previous">${last}</span>${fieldsHtml}
@@ -327,6 +353,22 @@ function updateCard(article,message=''){
   f.classList.toggle('pending',!!pending);
   if(pending&&f!==document.activeElement)f.value=entry.pendingLoads[i];
  }
+ for(const field of article.querySelectorAll('[data-metric]')){
+  const i=+field.dataset.set,k=field.dataset.metric,v=entry?.sets[i]?.[k];
+  if(field.dataset.offer&&(v||checkedSet(entry,i)||entry?.done||k==='load'&&entry?.pendingLoads?.[i])){
+   resetSuggestion(field);if(v)field.value=v;
+  }
+  field.nextElementSibling.textContent=setDelta(k,field.dataset.old,v);
+ }
+ const offer=article.querySelector('[data-act=offer]');
+ if(offer){
+  offer.dataset.original??=offer.textContent;
+  const show=!!article.querySelector('[data-offer]');
+  offer.textContent=show?'Убрать подсказки':offer.dataset.original;
+  article.querySelector('[data-offer-info]').hidden=!show;
+  offer.hidden=!!entry?.done;
+  article.querySelector('[data-act=checkAll]').disabled=show;
+ }
  $('#completion').innerHTML=completion();
  const hasRecords=Object.values(state.entries).some(e=>e.date===dates[index]&&(e.done||e.sets.some(filled)));
  $('.week .active').classList.toggle('marked',hasRecords);
@@ -340,7 +382,9 @@ function exercise(e){
  }
  if(e.block==='Разминка')return `<article>${html}</article>`;
  const date=dates[index],entry=state.entries[key(date,e.id)],past=history(state,e.id,date);
- html+=setGrid(e,entry,past);
+ const previous=lastWorkout(state,e,date);
+ html+=setGrid(e,entry,past,previous);
+ if(previous)html+=`<div class="repeat-line"><button data-act="offer" type="button" ${entry?.done?'hidden':''}>Подставить подходы от ${fullDate(previous.date)}</button><small data-offer-info hidden>Пунктиром показаны подсказки. Нажмите ✓ в строке, чтобы записать подход.</small></div>`;
  return `<article data-entry="${e.id}">${html}
  <div class="set-actions">
  ${metrics[e.block].includes('load')?button('Повторить вес в пустых полях','copyLoads',e.id,'copy-load'):''}
@@ -386,7 +430,7 @@ function oneSet(id,position){
  const item=dayItems().find(e=>e.id===id),date=dates[index],entry=state.entries[key(date,id)];
  const count=setCount(item,entry);
  const i=position??Array.from({length:count},(_,n)=>n).find(n=>!readySet(entry?.sets[n],item.block))??count-1;
- const previous=history(state,id,date).reverse().map(e=>e.sets[i]).find(set=>set&&filled(set));
+ const previous=lastWorkout(state,item,date)?.sets[i]??history(state,id,date).reverse().map(e=>e.sets[i]).find(set=>set&&filled(set));
  const base=entry?.sets[i]||{};
  quick={id,i,count,date,base:structuredClone(base)};
  const fields=metrics[item.block].map(k=>{
@@ -410,13 +454,14 @@ function delta(a,b){
 }
 const weekName=w=>`Неделя ${w.index+1} · ${short(w.date)} — ${short(w.end)}`;
 function chart(data){
- const weekly=resolution==='week'&&data.weeks.length>1;
+ const across=data.byCycle;
+ const weekly=across||resolution==='week'&&data.weeks.length>1;
  const points=weekly?data.weeks:data.days.filter(d=>d.days!==null);
  const metric=data.keys.includes(measure)?measure:data.keys.find(k=>data.summary[k]!=null)||'sets';
  const available=points.filter(p=>p[metric]!=null);
  const suffix=measures[metric][1];
  const metricSelector=`<label class="chart-metric">Показатель<select id="measure">${options(data.keys.map(k=>[k,measures[k][0]]),metric)}</select></label>`;
- const periods=data.weeks.length<2?'':`<div class="period-switch">${button('По дням','period','day',weekly?'':'active')}${button('По неделям','period','week',weekly?'active':'')}</div>`;
+ const periods=across||data.weeks.length<2?'':`<div class="period-switch">${button('По дням','period','day',weekly?'':'active')}${button('По неделям','period','week',weekly?'active':'')}</div>`;
  const first=available[0],last=available.at(-1);
  const context=({
   load:'Максимальный вес с выполненными повторениями. Рядом указано число повторений с этим весом.',
@@ -434,13 +479,13 @@ function chart(data){
  if(last){
   const max=Math.max(0,...available.map(d=>d[metric])),min=Math.min(0,...available.map(d=>d[metric]));
   const range=max-min||1,zero=100*(-min)/range;
-  const name=p=>weekly?'Нед. '+(p.index+1):short(p.date);
+  const name=p=>across?'Цикл '+(p.index+1):weekly?'Нед. '+(p.index+1):short(p.date);
   const info=p=>metric==='load'?` × ${num(p.loadReps)}`:'';
   const columns=points.map(p=>{
    const n=p[metric],h=100*Math.abs(n??0)/range;
    const val=n==null?'—':num(n)+info(p);
    const attrs=n==null?'disabled':`data-act="${weekly?'inspectWeek':'jump'}" data-value="${weekly?p.index:p.date}"`;
-   const hint=weekly?weekName(p):dateLabel(p.date);
+   const hint=across?period({start:p.date,end:p.end}):weekly?weekName(p):dateLabel(p.date);
    return `<button class="column ${p===last?'latest':''}" ${attrs} aria-label="${hint} · ${measures[metric][0]} · ${val}" title="${hint} · ${val}">
    <span class="chart-value">${val}</span>
    <span class="track">${n==null?'':`<span class="ink" style="height:${h}%;bottom:${n<0?zero-h:zero}%;"></span>`}</span>
@@ -448,29 +493,30 @@ function chart(data){
   }).join('');
   body=`<div class="chart-readout">
    <div><small>${name(last)} · последнее значение</small><strong>${num(last[metric])} ${suffix}${metric==='load'?` × ${num(last.loadReps)}`:''}</strong></div>
-   ${first!==last?`<div><small>${weekly?`К неделе ${first.index+1}`:`С ${name(first)}`}</small><strong>${delta(first[metric],last[metric])} ${suffix}</strong></div>`:'<small>Пока одно значение</small>'}
+   ${first!==last?`<div><small>${across?`К циклу ${first.index+1}`:weekly?`К неделе ${first.index+1}`:`С ${name(first)}`}</small><strong>${delta(first[metric],last[metric])} ${suffix}</strong></div>`:'<small>Пока одно значение</small>'}
   </div>
   <div class="plot" role="group" aria-label="${measures[metric][0]}" style="--zero:${zero}%">${columns}</div>
-  <p class="muted">${weekly?'Нажмите на столбец для сравнения недель.':'Нажмите на столбец, чтобы открыть тренировку.'}</p>`;
+  <p class="muted">${across?'Выберите столбец для сравнения с предыдущим циклом.':weekly?'Нажмите на столбец для сравнения недель.':'Нажмите на столбец, чтобы открыть тренировку.'}</p>`;
  }else body='<p class="empty-chart">Пока нет значений для этого показателя.</p>';
  return `<section class="card trends"><small class="kicker">ДИНАМИКА</small><h3>${escape(title)}</h3>
- ${metricSelector}${periods}${body}<p class="chart-key">${context}</p>
+ ${metricSelector}${periods}${body}<p class="chart-key">${across?(metric.endsWith('Mean')?'Среднее за дни с записью этого показателя.':context.replace('день или неделю','цикл')):context}</p>
  ${!data.selected&&!data.group?'<p class="chart-key">В фильтрах выберите «Стойка на руках» для удержаний или конкретное силовое упражнение для рабочих весов.</p>':''}</section>`;
 }
 function comparisonTable(data){
- const {weeks,keys}=data;
- if(weeks.length<2)return '';
+ const {weeks,keys,byCycle}=data;
+
+ if(weeks.length<2)return byCycle?'<section class="card"><h3>Сравнение циклов</h3><p>Сравнение появится после создания второго цикла.</p></section>':'';
  const last=weeks.filter(w=>w.days!==null).at(-1)?.index??0;
  const b=weeks[weekB]||weeks[Math.max(1,last)],a=weeks[weekA]||weeks[Math.max(0,b.index-1)];
  weekA=a.index;weekB=b.index;
- const choices=weeks.map(w=>[w.index,weekName(w)]);
+ const choices=weeks.map(w=>[w.index,byCycle?`№ ${w.index+1} · ${period({start:w.date,end:w.end})}`:weekName(w)]);
  const select=(title,id,w)=>`<label>${title}<select id="${id}">${options(choices,w.index)}</select></label>`;
  const cells=keys.map(k=>`<tr><th scope="row">${measures[k][0]}</th><td>${num(a[k])}</td><td>${num(b[k])}</td><td>${delta(a[k],b[k])}</td></tr>`).join('');
- return `<section class="card comparison" id="weeks"><small class="kicker">ПО НЕДЕЛЯМ</small><h3>Сравнение недель</h3>
- ${select('Первая неделя','weekA',a)}${select('Вторая неделя','weekB',b)}
+ return `<section class="card comparison" id="weeks"><small class="kicker">${byCycle?'ПО ЦИКЛАМ':'ПО НЕДЕЛЯМ'}</small><h3>Сравнение ${byCycle?'циклов':'недель'}</h3>
+ ${select(byCycle?'Первый цикл':'Первая неделя','weekA',a)}${select(byCycle?'Второй цикл':'Вторая неделя','weekB',b)}
  <table><thead><tr><th>Показатель</th><th>№ ${a.index+1}</th><th>№ ${b.index+1}</th><th aria-label="Разница">Δ</th></tr></thead><tbody>${cells}</tbody></table>
- <p class="muted">Δ — вторая неделя минус первая. Прочерк означает отсутствие данных.</p>
- ${[a,b].some(w=>w.end>=today)?'<p class="chart-key">В сравнении есть незавершённая неделя. Итоги учитывают только внесённые записи.</p>':''}</section>`;
+ <p class="muted">Δ — ${byCycle?'второй цикл минус первый':'вторая неделя минус первая'}. Прочерк означает отсутствие данных.</p>
+ ${[a,b].some(w=>w.end>=today)?'<p class="chart-key">В сравнении есть незавершённый период. Итоги учитывают только внесённые записи.</p>':''}</section>`;
 }
 let progressPage='graphs';
 const fullDate=date=>date.split('-').reverse().join('.');
@@ -524,19 +570,23 @@ function recordsView(){
  </section><div class="record-grid">${cards}</div>`;
 }
 function progress(){
- const data=analytics(state,dates,planNow(),filterBlock,filterExercise);
+ const across=progressPage==='cycles';
+ const data=across?cycleAnalytics(state,filterBlock,filterExercise):analytics(state,dates,planNow(),filterBlock,filterExercise);
  if(!data.selected)filterExercise='';
  const counts=[[data.summary.days||0,'Дней с результатами'],[data.exercises,'Упражнений'],[data.summary.sets||0,'Подходов']];
  const choices=data.choices.map(([id,e])=>[id,e.name+(filterBlock?'':' · '+e.block)]);
  const filters=`<section class="card overview">
- <div class="row"><div><h2>Прогресс</h2><small class="mobile-period">${short(dates[0])} — ${short(dates.at(-1))}</small></div>
+ <div class="row"><div><h2>Прогресс</h2><small class="mobile-period">${across?'Все циклы':short(dates[0])+' — '+short(dates.at(-1))}</small></div>
  <button class="toggle-filters" data-act="toggleFilters" aria-expanded="${filtersExpanded}" aria-controls="progressFilters">${filtersExpanded?'Свернуть':'Фильтры'} ${filtersExpanded?'▴':'▾'}</button></div>
- <div id="progressFilters" class="filters ${filtersExpanded?'expanded':''}">${cycleSelect()}
+ <div id="progressFilters" class="filters ${filtersExpanded?'expanded':''}">${across?'<div class="scope-note">Все циклы<br><small>Сопоставление по названию и блоку</small></div>':cycleSelect()}
  <label>Блок<select id="filterBlock">${options([['','Все блоки'],...blocks.slice(1).map(b=>[b,b])],filterBlock)}</select></label>
  <label>Упражнение<select id="filterExercise">${options([['','Все упражнения'],...choices],filterExercise)}</select></label></div>
  <div class="stats">${counts.map(([n,s])=>`<div><b>${n}</b>${s}</div>`).join('')}</div></section>`;
  const modes=`<div class="period-switch progress-pages" role="group" aria-label="Вид прогресса">
- ${[['graphs','Графики'],['records','Рекорды']].map(([value,label])=>`<button data-act="progressPage" data-value="${value}" aria-pressed="${progressPage===value}" class="${progressPage===value?'active':''}">${label}</button>`).join('')}</div>`;
+ ${[['graphs','Графики'],['cycles','Циклы'],['records','Рекорды']].map(([value,label])=>`<button data-act="progressPage" data-value="${value}" aria-pressed="${progressPage===value}" class="${progressPage===value?'active':''}">${label}</button>`).join('')}</div>`;
+ if(across)return filters+modes+`<div class="analytics">${chart(data)}${comparisonTable(data)}</div>
+ <section class="card cycle-list"><h3>По циклам</h3><p class="muted">Средние значения учитывают только дни с записью соответствующего показателя.</p>
+ ${data.weeks.slice().reverse().map(w=>`<div class="row"><div><strong>Цикл ${w.index+1} · ${period({start:w.date,end:w.end})}</strong><br><small>${w.days?'Дней с результатами · '+w.days:'Нет записей по фильтру'}</small></div>${w.days?button('График','cycleChart',w.date):''}</div>`).join('')}</section>`;
  if(progressPage==='records')return filters+modes+recordsView();
  const journal=data.days.slice().reverse().map(({date,entries})=>
  `<div class="row group"><strong>${days[dates.indexOf(date)%7]}, ${dateLabel(date)}</strong>${button('Открыть день','jump',date)}</div>`+
@@ -734,6 +784,7 @@ document.addEventListener('input',e=>{
   record(field.closest('article').dataset.entry,entry=>{entry.note=note},false).catch(fail);return;
  }
  if(!field.dataset.metric)return;
+ resetSuggestion(field);
  const i=Number(field.dataset.set),k=field.dataset.metric,v=field.value;
  const article=field.closest('article');
  record(article.dataset.entry,entry=>writeMetric(entry,i,k,v),false).then(()=>updateCard(article)).catch(fail);
@@ -799,6 +850,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
   b.textContent=b.textContent.slice(0,-1)+(list.hidden?'▾':'▴');
   return;
  }
+ case 'offer':offerPrevious(b.closest('article'));return;
  case 'copyLoads':case 'checkAll':case 'checkRow':{
   const article=b.closest('article');
   let message='';
@@ -810,7 +862,9 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
      message='Вес скопирован. Для записи укажите повторения.';
     }else{
      if(act==='checkAll'&&!entry.sets.some(s=>readySet(s,item.block)))throw Error('Сначала введите результат подхода.');
-     changeCheck(entry,item,act==='checkAll'?'all':Number(value));
+     const offers=act==='checkRow'?[...b.closest('.set-row').querySelectorAll('[data-offer]')]:[];
+     if(offers.length)confirmSuggestions(entry,item,+value,Object.fromEntries(offers.map(f=>[f.dataset.metric,f.dataset.offer])));
+     else changeCheck(entry,item,act==='checkAll'?'all':Number(value));
     }
    },false);
    updateCard(article,message);
@@ -868,7 +922,15 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
   builder.leave();
   if(tab===0&&[2,3].includes(Number(value)))editDay=index%7;
   tab=Number(value);render();window.scrollTo(0,0);return;
- case 'progressPage':progressPage=value;render();return;
+ case 'progressPage':
+  if(progressPage!==value){weekA=weekB=undefined;if(measure.endsWith('Mean'))measure=measure.slice(0,-4)}
+  progressPage=value;render();return;
+ case 'cycleChart':{
+  const filters=[filterBlock,filterExercise,measure.replace(/Mean$/,'')];
+  selectCycle(value);
+  [filterBlock,filterExercise,measure]=filters;
+  progressPage='graphs';render();window.scrollTo(0,0);return;
+ }
  case 'recordGraph':{
   filterExercise=value;
   filterBlock='';
