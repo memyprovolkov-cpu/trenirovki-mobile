@@ -1,5 +1,5 @@
 import {instructions} from './exchange.js';
-import {days,labels,cycles,current,filled} from './model.js';
+import {days,labels,cycles,current,filled,weekText} from './model.js';
 const textSet=set=>Object.entries(set).filter(([,v])=>v!=='').map(([key,v])=>labels[key]+' = '+v).join(' · ');
 const target=e=>[e.sets&&e.sets+' подх.',e.goal,e.seconds&&e.seconds+' с'].filter(Boolean).join(' · ')||'без цели';
 const line=s=>String(s).replace(/\s+/g,' ').trim();
@@ -23,6 +23,7 @@ export function report(s,from,to,notes=false,exchange=false){
    if(!items.length)continue;
    lines.push('',days[day]);
    for(const e of items)lines.push(`- ${shared?'[p'+(current(c).indexOf(e)+1)+'] '+(e.active?'':'(отключено) '):''}${e.block} · ${line(e.name)} — ${line(target(e))}`+
+    (e.weekly?' · '+line(weekText(e)):'')+
     (notes?[e.technique,e.feeling].filter(Boolean).map(n=>' · '+line(n)).join(''):''));
   }
  }

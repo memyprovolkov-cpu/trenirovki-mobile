@@ -21,13 +21,31 @@ export function cycles(s){
  ...Object.entries(s.settings.cycles||{}).sort(([a],[b])=>a.localeCompare(b))
  .map(([start,c])=>({start,end:offset(start,c.weeks*7-1),versions:c.versions}))];
 }
+export function weekItem(item,week){
+ const {weekly,...base}=item;
+ return {...base,...weekly?.[week]};
+}
+export function forDuration(plan,weeks){
+ return structuredClone(plan).map(item=>{
+  if(item.weekly){
+   for(const week of Object.keys(item.weekly))if(Number(week)>weeks)delete item.weekly[week];
+   if(!Object.keys(item.weekly).length)delete item.weekly;
+  }
+  return item;
+ });
+}
+export function weekText(item){
+ return Object.entries(item.weekly||{}).map(([week,fields])=>
+  'Нед. '+week+' · '+['sets','goal','seconds'].filter(k=>Object.hasOwn(fields,k)).map(k=>properties[k]+' — '+(fields[k]||'нет')).join(', ')
+ ).join(' / ');
+}
 export function addCycle(s,start,weeks,source){
  if(!isoDay(start)||new Date(start).getUTCDay()!==1||start<=cycles(s).at(-1).end||start>'9998-12-31')
   throw Error('Выберите понедельник после последнего цикла.');
  if(!Number.isInteger(weeks)||weeks<1||weeks>52)throw Error('Укажите от 1 до 52 недель.');
  const origin=cycles(s).find(c=>c.start===source);
  if(source&&!origin)throw Error('Выбранный цикл не найден.');
- const plan=origin?structuredClone(current(origin)):[];
+ const plan=origin?forDuration(current(origin),weeks):[];
  (s.settings.cycles??={})[start]={weeks,versions:[{time:new Date().toISOString(),plan}]};
 }
 export const libraryKey = item => item.block+'|'+item.name.trim().toLowerCase().replace(/\s+/g,' ');
@@ -136,6 +154,7 @@ export function differences(before,after){
    const display=v=>typeof v==='boolean'?(v?'Да':'Нет'):(v||'—');
    result.push(prefix+label+' · '+display(was[key])+' → '+display(item[key]));
   }
+  if(weekText(was)!==weekText(item))result.push(prefix+'Нагрузка по неделям · '+(weekText(was)||'Базовая')+' → '+(weekText(item)||'Базовая'));
   const pos=(list)=>list.filter(e=>e.day===item.day).findIndex(e=>e.id===item.id)+1;
   if(pos(before)!==pos(after))result.push(prefix+'Порядок · '+pos(before)+' → '+pos(after));
  }
@@ -143,14 +162,20 @@ export function differences(before,after){
 }
 const isObject=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const validSet=s=>isObject(s)&&Object.entries(s).every(([k,v])=>Object.hasOwn(labels,k)&&typeof v==='string');
-const validItem=e=>isObject(e)&&typeof e.id==='string'&&/^[\w-]+$/.test(e.id)&&Number.isInteger(e.day)&&e.day>=0&&e.day<7&&Object.hasOwn(metrics,e.block)&&typeof e.active==='boolean'&&Object.keys(properties).filter(k=>k!=='active').every(k=>typeof e[k]==='string')&&(!e.sets||/^\d{1,2}$/.test(e.sets));
+const validWeeks=map=>map===undefined||(isObject(map)&&Object.entries(map).every(([w,v])=>
+ /^[1-9]\d?$/.test(w)&&Number(w)<=52&&isObject(v)&&Object.entries(v).every(([k,s])=>
+ ['sets','goal','seconds'].includes(k)&&typeof s==='string'&&(k!=='sets'||/^[1-9]\d?$/.test(s)))));
+const validItem=e=>isObject(e)&&validWeeks(e.weekly)&&typeof e.id==='string'&&/^[\w-]+$/.test(e.id)&&Number.isInteger(e.day)&&e.day>=0&&e.day<7&&Object.hasOwn(metrics,e.block)&&typeof e.active==='boolean'&&Object.keys(properties).filter(k=>k!=='active').every(k=>typeof e[k]==='string')&&(!e.sets||/^\d{1,2}$/.test(e.sets));
 const validRows=(map,check)=>map===undefined||(isObject(map)&&Object.entries(map).every(([i,v])=>/^(0|[1-9]\d*)$/.test(i)&&check(v)));
-const validVersions=list=>Array.isArray(list)&&list.length>0&&list.every(v=>isObject(v)&&Number.isFinite(Date.parse(v.time))&&Array.isArray(v.plan)&&v.plan.every(validItem)&&new Set(v.plan.map(e=>e.id)).size===v.plan.length);
+export const validPlan=plan=>Array.isArray(plan)&&plan.every(validItem)&&new Set(plan.map(e=>e.id)).size===plan.length;
+const validVersions=list=>Array.isArray(list)&&list.length>0&&list.every(v=>isObject(v)&&Number.isFinite(Date.parse(v.time))&&validPlan(v.plan));
 const validLibrary=items=>isObject(items)&&Object.entries(items).every(([key,e])=>
  validItem(e)&&libraryKey(e)===key&&typeof e.alternative==='string'&&typeof e.link==='string'&&(!e.link||safeLink(e.link)));
 export function validBackup(s){
  if(!isObject(s)||s.format!=='trenirovki-1'||JSON.stringify(s.cycle)!==JSON.stringify([stamp(0),stamp(27)])||
  !validVersions(s.versions)||!isObject(s.settings)||!Array.isArray(s.handstandMeasurements))return false;
+ const templates=s.settings.templates??{};
+ if(!isObject(templates)||!Object.entries(templates).every(([key,t])=>/^[a-f0-9-]{36}$/.test(key)&&isObject(t)&&typeof t.name==='string'&&validPlan(t.plan)))return false;
  const extra=s.settings.cycles??{};
  if(!isObject(extra)||!validLibrary(s.settings.library??{}))return false;
  if(!Object.entries(extra).every(([d,c])=>isoDay(d)&&d<='9998-12-31'&&new Date(d).getUTCDay()===1&&isObject(c)&&

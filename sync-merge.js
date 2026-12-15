@@ -20,7 +20,7 @@ export function mergeDiary(base, local, cloud, choices = []) {
     if (sameValue(here, there)) return here;
     if (sameValue(here, before)) return there;
     if (sameValue(there, before)) return here;
-    const settingsMap = path[0] === 'settings' && (path.length === 1 || (path.length === 2 && path[1] === 'library'));
+    const settingsMap = path[0] === 'settings' && (path.length === 1 || (path.length === 2 && ['library','templates'].includes(path[1])));
     // Resolve the complete exercise if a deletion changed the row numbers.
     const reindexed = path[0] === 'entries' && path.length === 2 && here?.setRevision !== there?.setRevision;
     if (!reindexed && (settingsMap || path[0] === 'entries') && here && there && typeof here === 'object' && typeof there === 'object' && !path.includes('snapshot')) {

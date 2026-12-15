@@ -1,6 +1,7 @@
+import {createBuilder} from './builder.js';
 import {parseProposal,applyProposal} from './exchange.js';
 import {analytics,measures,personalRecords} from './analytics.js';
-import {removeExtraSet,checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
+import {weekItem,weekText,removeExtraSet,checkedSet,changeCheck,setCount,readySet,writeMetric,copyLoads,days,metrics,labels,properties,current,cycles,offset,addCycle,library,libraryKey,safeLink,filled,initial,validBackup,history,differences,database,transaction} from './model.js';
 import {download,report} from './export.js';
 import {syncConfig} from './sync-config.js';
 import {createSync} from './sync.js';
@@ -146,6 +147,7 @@ function changeLine(edit){
    details+=`<p>${label} · ${display(old[k])} → <b>${display(item[k])}</b></p>`;
   if(old.day!==item.day||from!==to)details+=`<p>${days[old.day]} № ${from} → ${days[item.day]} № ${to}</p>`;
  }
+ if(row.weekly)details+=`<p>${escape(weekText(row))}</p>`;
  return `<article class="change-line"><small class="kicker">${action} · ${days[row.day]} № ${to??from}</small><h3>${escape(row.name)}</h3>${details}</article>`;
 }
 function previewProposal(){
@@ -351,7 +353,10 @@ function exercise(e){
  <input data-note aria-label="Заметка" placeholder="Заметка к упражнению" value="${escape(entry?.note)}"></article>`;
 }
 function dayItems(){
- const date=dates[index],items=planNow().filter(e=>e.day===index%7&&e.active);
+ const date=dates[index],items=planNow().filter(e=>e.day===index%7&&e.active).map(e=>{
+  const entry=state.entries[key(date,e.id)];
+  return entry&&(entry.done||entry.sets.some(filled))&&(entry.snapshot.name!==e.name||entry.snapshot.block!==e.block)?entry.snapshot:weekItem(e,Math.floor(index/7)+1);
+ });
  for(const entry of Object.values(state.entries))if(entry.date===date&&!items.some(e=>e.id===entry.id))items.push(entry.snapshot);
  return items;
 }
@@ -542,14 +547,15 @@ function progress(){
  <section class="card log"><h3>Дневник</h3>${journal||'<p class="muted">Записей пока нет.</p>'}</section>`;
 }
 function planView(){
+ if(builder.open)return builder.html();
  const plan=planNow(),items=plan.filter(e=>e.day===editDay);
- return `<div class="layout"><aside class="card">${cycleSelect()}${button('＋ Новый цикл','cycleNew')}${button('Из ChatGPT','incoming')}
+ return `<div class="layout"><aside class="card">${cycleSelect()}<button type="button" class="primary" data-build="launch">${builder.hasDraft?'Продолжить черновик':'Конструктор программ'}</button>${button('＋ Новый цикл','cycleNew')}${button('Из ChatGPT','incoming')}
  <h3>Дни недели</h3><div class="strip">${days.map((d,i)=>button(d+' · '+plan.filter(e=>e.day===i&&e.active).length,'editDay',i,i===editDay?'active':'')).join('')}</div>
  <small>Версия плана · ${version(active().versions.length-1)}</small>
  <div class="actions">${button('Сравнение','tab',4)}${button('Журнал','tab',5)}</div></aside>
  <section class="card">${active().versions.at(-1).source==='chatgpt'?`<div class="import-status row"><span>Из ChatGPT · ${version(active().versions.length-1)}</span>${button('Отменить импорт','undoProposal')}</div>`:''}<small class="kicker">ПЛАН · ${items.length} УПР.</small><h2>${days[editDay]}</h2>
  <div class="actions">${button('＋ Упражнение','new','','primary')}${button('Из библиотеки','pick')}</div>
- ${items.map((e,i)=>`<div class="list" draggable="true" data-order="${e.id}"><div><small>${escape(e.block)}</small><strong>${escape(e.name)}</strong><p class="muted">${summary(e)}${e.active?'':' · Отключено'}</p></div><div class="controls">${button('Изменить','edit',e.id)}${i?button('↑','up',e.id):''}${i<items.length-1?button('↓','down',e.id):''}${button('Удалить','remove',e.id)}</div></div>`).join('')}</section></div>`;
+ ${items.map((e,i)=>`<div class="list" draggable="true" data-order="${e.id}"><div><small>${escape(e.block)}</small><strong>${escape(e.name)}</strong><p class="muted">${summary(e)} ${escape(weekText(e))}${e.active?'':' · Отключено'}</p></div><div class="controls">${button('Изменить','edit',e.id)}${i?button('↑','up',e.id):''}${i<items.length-1?button('↓','down',e.id):''}${button('Удалить','remove',e.id)}</div></div>`).join('')}</section></div>`;
 }
 function compare(){
  const last=active().versions.length-1,choices=active().versions.map((_,i)=>[i,version(i)]);
@@ -557,7 +563,7 @@ function compare(){
  const diff=differences(active().versions[a].plan,active().versions[b].plan);
  return `<section class="card"><h2>Сравнение версий</h2><label>Что сравнить<select id="comparison">${options([['prev','Предыдущая и текущая версии'],['base','Исходная и текущая версии'],['custom','Выбрать версии']],comparison)}</select></label>${comparison==='custom'?`<div class="fields"><label>Из версии<select id="compareA">${options(choices,a)}</select></label><label>С версией<select id="compareB">${options(choices,b)}</select></label></div>`:''}<p>${version(a)} → ${version(b)}</p><hr>${diff.map(line=>`<p>${escape(line)}</p>`).join('')||'Изменений нет.'}</section>`;
 }
-function journal(){return `<section class="card"><h2>Журнал изменений</h2>${active().versions.map((v,i)=>`<article><h3>${version(i)}${v.source==='chatgpt'?' · ChatGPT':v.source==='undo'?' · Отмена импорта':''} · ${new Date(v.time).toLocaleString('ru')}</h3>${i?differences(active().versions[i-1].plan,v.plan).map(l=>`<p>${escape(l)}</p>`).join(''):'Исходная программа'}</article>`).reverse().join('')}</section>`}
+function journal(){return `<section class="card"><h2>Журнал изменений</h2>${active().versions.map((v,i)=>`<article><h3>${version(i)}${v.source==='builder'?' · Конструктор':v.source==='chatgpt'?' · ChatGPT':v.source==='undo'?' · Отмена импорта':''} · ${new Date(v.time).toLocaleString('ru')}</h3>${i?differences(active().versions[i-1].plan,v.plan).map(l=>`<p>${escape(l)}</p>`).join(''):'Исходная программа'}</article>`).reverse().join('')}</section>`}
 function render(){
  pendingRedraw=false;
  if(!cycles(state).some(c=>c.start===selected))selectCycle();
@@ -699,7 +705,7 @@ document.addEventListener('submit',async ev=>{
  });if(tab===3){tab=2;render();window.scrollTo(0,0)}modal.close()}catch(e){alert(e.message)}
 });
 function record(id,transform,redraw=true){
- const date=dates[index],snapshot=planNow().find(e=>e.id===id)||state.entries[key(date,id)]?.snapshot;
+ const date=dates[index],snapshot=dayItems().find(e=>e.id===id);
  return change(s=>{
  const k=key(date,id),entry=s.entries[k]??={id,date,snapshot:structuredClone(snapshot),done:false,sets:[]};
  transform(entry,snapshot);
@@ -859,6 +865,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  }
 
  case 'tab':
+  builder.leave();
   if(tab===0&&[2,3].includes(Number(value)))editDay=index%7;
   tab=Number(value);render();window.scrollTo(0,0);return;
  case 'progressPage':progressPage=value;render();return;
@@ -943,4 +950,7 @@ async function start(){
  }
  if('serviceWorker' in navigator){await navigator.serviceWorker.register('./sw.js');await navigator.serviceWorker.ready;offline=true;statusText()}
 }
+const builder=createBuilder({getState:()=>state,active,render,change,
+ finish(start){selectCycle(start);editDay=0;tab=2;render();window.scrollTo(0,0)},
+ modal,show,escape,options,summary,period,targetFields});
 start().catch(fail);

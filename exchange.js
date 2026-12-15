@@ -1,9 +1,9 @@
-import {cycles,current,metrics} from './model.js';
+import {cycles,current,metrics,weekText} from './model.js';
 import {sameValue} from './sync-merge.js';
 
 // Temporary row numbers are only valid for the exported version and order.
 export function header(cycle){
- const visible=current(cycle).map(({day,name,block,sets,goal,seconds,active})=>[day,name,block,sets,goal,seconds,active]);
+ const visible=current(cycle).map(e=>[e.day,e.name,e.block,e.sets,e.goal,e.seconds,e.active,...(e.weekly?[weekText(e)]:[])]);
  let hash=2166136261;
  for(const c of JSON.stringify(visible))hash=Math.imul(hash^c.codePointAt(0),16777619);
  return {format:'trenirovki-plan-1',cycle:cycle.start,version:cycle.versions.length,base:(hash>>>0).toString(16).padStart(8,'0')};
@@ -20,6 +20,7 @@ export function instructions(cycle){
   '• remove — только id. Для замены упражнения удали старое и добавь новое. Используй каждый id не более одного раза.',
   'Поля sets и day — целые числа (1–99 и 1–7, понедельник = 1). position — место в дне с 1 после предыдущих действий. Без position новое упражнение идёт в конец дня.',
   'goal и technique — текст, seconds — секунды целым числом или пустая строка, active — true или false. Пропущенные поля при update не меняются.',
+  'update изменяет базовые цели. Индивидуальные значения отдельных недель сохраняются.',
   'Допустимые блоки — '+Object.keys(metrics).join(', ')+'. Не включай результаты, историю или другие поля.'
  ].join('\n');
 }
