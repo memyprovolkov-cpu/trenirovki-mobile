@@ -661,7 +661,7 @@ function showSync(){
  const {email,message,conflicts}=syncStatus;
  let body='<p id="syncMessage" role="status">'+escape(message)+'</p>';
  if(!email){
-  body+='<p>После входа дневник будет сохранён в вашем облачном хранилище.</p><form id="syncLogin" novalidate><label>Электронная почта<input type="email" name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label><label>Пароль<input type="password" name="password" autocomplete="current-password" required></label><button type="submit" class="primary">Войти</button><div id="loginResult" role="alert"></div></form>';
+  body+='<p>После входа дневник будет сохранён в вашем облачном хранилище.</p><form id="syncLogin" novalidate><label>Электронная почта<input type="email" name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label><label>Пароль<input type="password" name="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required></label><label><input id="showLoginPassword" type="checkbox"> Показать пароль</label><button type="submit" class="primary">Войти</button><div id="loginResult" role="alert"></div></form>';
  }else{
   body+='<p>'+escape(email)+'</p>';
   if(conflicts.length){
@@ -670,7 +670,7 @@ function showSync(){
    body+='<div class="actions">'+button('Синхронизировать сейчас','syncNow')+button('Выйти','syncOut')+'</div>';
   }
  }
- show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+button('Проверить связь','checkConnection')+'<div role="status" id="connectionResult"></div><p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.2</small></section>');
+ show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+button('Проверить связь','checkConnection')+'<div role="status" id="connectionResult"></div><p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.3</small></section>');
  download($('#localBackup'),JSON.stringify(diaryData(state),null,2),'json');
 }
 function cloudStatus(next){
@@ -701,6 +701,8 @@ document.addEventListener('submit',async ev=>{
    if(!email||form.elements.email.validity.typeMismatch)throw Error('Укажите полный адрес электронной почты.');
    if(!password)throw Error('Введите пароль.');
    form.querySelector('input:focus')?.blur();
+   form.elements.password.type='password';
+   form.querySelector('#showLoginPassword').checked=false;
    submit.textContent='Входим…';
    result.textContent='Ожидаем ответ сервиса…';
    await sync.signIn(email,password);
@@ -806,6 +808,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',async e=>{try{
  const el=e.target,v=el.value;
+ if(el.id==='showLoginPassword'){el.form.elements.password.type=el.checked?'text':'password';return}
  if(el.hasAttribute('data-done')){const checked=el.checked;await record(el.closest('article').dataset.entry,entry=>{entry.done=checked;delete entry.checked},false);updateCard(el.closest('article'));return}
  if(el.id==='proposalFile'){
   if(!el.files.length)return;

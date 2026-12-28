@@ -79,7 +79,7 @@ export function createSync(config, db, {onState, onStatus}) {
       response=await fetch(config.url+path,{
         method:options.method,headers,body,signal:controller.signal,cache:'no-store'
       });
-      if(response.ok && response.status!==204)content=await response.text();
+      if(response.status!==204 && (response.ok || path==='/auth/v1/token?grant_type=password'))content=await response.text();
     } catch (error) {
       error.network=true;
       throw error;
@@ -87,6 +87,12 @@ export function createSync(config, db, {onState, onStatus}) {
     if (!response.ok) {
       const error = new Error('Сервис вернул ошибку ' + response.status);
       error.status = response.status;
+      if(content){
+        try {
+          const info=JSON.parse(content);
+          error.authCode=info.error_code||info.code;
+        } catch { /* Keep the HTTP status for non-JSON responses. */ }
+      }
       throw error;
     }
     return response.status === 204 ? null : JSON.parse(content);
@@ -234,7 +240,11 @@ export function createSync(config, db, {onState, onStatus}) {
       status('working','Вход выполнен. Подключаем дневник…');
       });
     } catch(error) {
-      if(error.status===400)throw Error('Вход отклонён (400). Проверьте почту и пароль.');
+      if(error.authCode==='invalid_credentials')throw Error('Почта или пароль не подошли. Сверьте адрес в разделе «Синхронизация» на компьютере и введите пароль дневника вручную.');
+      if(error.authCode==='email_not_confirmed')throw Error('Адрес почты не подтверждён. Проверьте письмо для подтверждения аккаунта.');
+      if(error.authCode==='user_banned')throw Error('Доступ к аккаунту ограничен администратором.');
+      if(error.authCode==='email_provider_disabled')throw Error('Вход по почте отключён в настройках сервиса.');
+      if(error.status===400)throw Error('Вход отклонён (400). Сервис не уточнил причину.');
       if(error.status===401)throw Error('Сервис отклонил запрос входа (401).');
       if(error.name==='SecurityError')throw Error('Браузер ограничил доступ к хранилищу сайта.');
       if(error.name==='Error'&&!error.stage)throw error;
