@@ -663,14 +663,14 @@ function showSync(){
  if(!email){
   body+='<p>После входа дневник будет сохранён в вашем облачном хранилище.</p><form id="syncLogin" novalidate><label>Электронная почта<input type="email" name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label><label>Пароль<input type="password" name="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required></label><label><input id="showLoginPassword" type="checkbox"> Показать пароль</label><button type="submit" class="primary">Войти</button><div id="loginResult" role="alert"></div></form>';
  }else{
-  body+='<p>'+escape(email)+'</p>';
+  body+='<p>'+escape(email)+'</p>'+button('Сменить пароль','passwordPanel');
   if(conflicts.length){
    body+='<form id="syncConflicts">'+conflicts.map((item,i)=>`<fieldset><legend>${escape(describeConflict(item))}</legend><details><summary>На этом устройстве</summary><pre>${escape(conflictValue(item.here))}</pre></details><details><summary>В облаке</summary><pre>${escape(conflictValue(item.there))}</pre></details><label>Оставить<select name="choice${i}" required>${options([['','Выберите'],['local','На этом устройстве'],['cloud','В облаке']],'')}</select></label></fieldset>`).join('')+'<button class="primary">Сохранить выбор</button></form>';
   }else{
    body+='<div class="actions">'+button('Синхронизировать сейчас','syncNow')+button('Выйти','syncOut')+'</div>';
   }
  }
- show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+button('Проверить связь','checkConnection')+'<div role="status" id="connectionResult"></div><p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.3</small></section>');
+ show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+button('Проверить связь','checkConnection')+'<div role="status" id="connectionResult"></div><p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.4</small></section>');
  download($('#localBackup'),JSON.stringify(diaryData(state),null,2),'json');
 }
 function cloudStatus(next){
@@ -1014,6 +1014,39 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  case 'remove':if(confirm('Удалить упражнение из плана? Записанные результаты сохранятся.'))await editPlan(p=>{const i=p.findIndex(e=>e.id===value);if(i>=0)p.splice(i,1)});return;
  case 'up':case 'down':{const list=planNow().filter(e=>e.day===editDay),i=list.findIndex(e=>e.id===value);await reorder(value,list[i+(act==='up'?-1:1)].id);return}
  case 'syncOpen':showSync();return;
+ case 'passwordPanel':{
+  const email=syncStatus.email;
+  show(`<h2>Сменить пароль дневника</h2><p>${escape(email)}</p>
+  <p>На других устройствах может потребоваться повторный вход. Сохраните локальные копии записей перед сменой.</p>
+  <form id="accountPassword">
+  <label>Новый пароль<input type="password" autocomplete="new-password" name="newPass" minlength="12" required placeholder="От 12 символов"></label>
+  <label>Повторите пароль<input type="password" autocomplete="new-password" name="again" required></label>
+  <p role="alert"></p>
+  <details><summary>Если сервис запросил код</summary><button type="button" id="getNonce">Получить код по почте</button>
+  <label>Код подтверждения<input name="nonce" autocomplete="one-time-code" inputmode="numeric"></label></details>
+  <button type="submit" class="primary">Сохранить новый пароль</button></form>`);
+  const form=$('#accountPassword'),info=form.querySelector('p'),get=$('#getNonce');
+  async function perform(sendCode){
+   const fields=form.elements;
+   if(!sendCode&&fields.newPass.value!==fields.again.value){info.textContent='Пароли не совпадают.';return}
+   const submit=form.querySelector('[type=submit]');
+   if(submit.disabled)return;
+   submit.disabled=get.disabled=true;
+   info.textContent=sendCode?'Запрашиваем код…':'Сохраняем…';
+   try{
+    await sync.passwordAction(email,sendCode?undefined:fields.newPass.value,fields.nonce.value.trim());
+    if(!form.isConnected)return;
+    if(sendCode)info.textContent='Проверьте почту и введите код ниже.';
+    else show('<h2>Пароль дневника изменён</h2><p>Теперь войдите на телефоне с новым паролем.</p>'+button('К синхронизации','syncOpen'));
+   }catch(err){
+    info.textContent=err.message;
+    if(err.message.includes('код'))form.querySelector('details').open=true;
+   }finally{submit.disabled=get.disabled=false}
+  }
+  get.onclick=()=>perform(true);
+  form.onsubmit=event=>{event.preventDefault();perform(false)};
+  return;
+ }
  case 'checkConnection':{
   const result=$('#connectionResult');
   b.disabled=true;

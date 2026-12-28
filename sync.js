@@ -79,7 +79,7 @@ export function createSync(config, db, {onState, onStatus}) {
       response=await fetch(config.url+path,{
         method:options.method,headers,body,signal:controller.signal,cache:'no-store'
       });
-      if(response.status!==204 && (response.ok || path==='/auth/v1/token?grant_type=password'))content=await response.text();
+      if(response.status!==204 && (response.ok || path.startsWith('/auth/')))content=await response.text();
     } catch (error) {
       error.network=true;
       throw error;
@@ -95,7 +95,7 @@ export function createSync(config, db, {onState, onStatus}) {
       }
       throw error;
     }
-    return response.status === 204 ? null : JSON.parse(content);
+    return response.status === 204 || (path==='/auth/v1/reauthenticate'&&!content) ? null : JSON.parse(content);
   }
 
   async function accessToken(user, force = false) {
@@ -252,6 +252,31 @@ export function createSync(config, db, {onState, onStatus}) {
     }
     await run();
   }
+  async function passwordAction(email, password, nonce) {
+    return lock(async()=>{
+      const user=session();
+      if(!user?.user?.id||!email||user.user.email!==email)throw Error('Аккаунт изменился. Откройте синхронизацию снова.');
+      const token=await accessToken(user);
+      try {
+        if(password===undefined){
+          await send('/auth/v1/reauthenticate',{token,method:'GET'});
+          return;
+        }
+        const updated=await send('/auth/v1/user',{token,method:'PUT',body:{password,...(nonce?{nonce}:{})}});
+        if(updated?.id!==user.user.id)throw Error('Нет подтверждения изменения.');
+      } catch(e) {
+        const messages=new Map([
+          ['same_password','Новый пароль совпадает с текущим. Выберите другой.'],
+          ['weak_password','Выберите более сложный пароль.'],
+          ['reauthentication_needed','Подтвердите смену пароля. Запросите код ниже.'],
+          ['reauthentication_not_valid','Код не подошёл или истёк. Запросите новый.']
+        ]);
+        if(e.network&&password!==undefined)throw Error('Ответ не получен. Проверьте новый пароль на телефоне перед повторной сменой.');
+        throw Error(messages.get(e.authCode)||explain(e));
+      }
+    });
+  }
+
   async function signOut() {
     await lock(async () => {
       const user = session();
@@ -265,5 +290,5 @@ export function createSync(config, db, {onState, onStatus}) {
       status('signed-out','Вы вышли. Дневник сохранён на устройстве.');
     });
   }
-  return {start, schedule, run, signIn, signOut, checkConnection};
+  return {start, schedule, run, signIn, signOut, passwordAction, checkConnection};
 }
