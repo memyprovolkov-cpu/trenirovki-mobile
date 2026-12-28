@@ -19,7 +19,21 @@ export function createSync(config, db, {onState, onStatus}) {
   };
   const save = value => localStorage.setItem(storageKey,JSON.stringify({...value,url:namespace}));
   const status = (kind,message) => onStatus({kind,message,email:session()?.user?.email,conflicts});
-  const lock = fn => navigator.locks.request('trenirovki-sync',fn);
+  const busyMessage='Синхронизация занята. Закройте другие окна «Тренировок» и повторите вход.';
+  async function lock(fn) {
+    if (!navigator.locks?.request) throw Error('Обновите браузер и откройте приложение в обычном окне.');
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),12000);
+    try {
+      return await navigator.locks.request('trenirovki-sync',{signal:controller.signal},()=>{
+        clearTimeout(timer);
+        return fn();
+      });
+    } catch (error) {
+      if(controller.signal.aborted)throw Error(busyMessage);
+      throw error;
+    } finally {clearTimeout(timer)}
+  }
 
   function explain(error) {
     if (error.name==='QuotaExceededError') return 'Недостаточно места на устройстве. Освободите место, сохранив данные приложения.';
@@ -180,7 +194,7 @@ export function createSync(config, db, {onState, onStatus}) {
       } catch (error) {
         if (session()) status('error',(error.stage||'Обработка дневника')+' · '+explain(error)+' Копия на устройстве.');
       }
-    });
+    }).catch(error=>status('error',error.message===busyMessage?busyMessage:explain(error)));
   }
 
   function schedule(delay = 650) {
@@ -199,15 +213,33 @@ export function createSync(config, db, {onState, onStatus}) {
     document.addEventListener('visibilitychange',()=>{ if (!document.hidden) schedule(0); });
   }
 
+  async function checkConnection() {
+    try {
+      const settings=await send('/auth/v1/settings',{});
+      return settings?.external?.email?'Связь с сервисом входа есть. Вход по почте включён.':'Сервис не подтвердил доступность входа по почте.';
+    } catch(error) {return explain(error)}
+  }
+
   async function signIn(email,password) {
-    await lock(async () => {
+    try {
+      await lock(async () => {
       const login = await request('/auth/v1/token?grant_type=password',{method:'POST',body:{email,password}});
+      if (!login?.user?.id || !login.access_token || !login.refresh_token) throw Error('Сервис не подтвердил вход. Повторите попытку.');
       const state = await transaction(db);
       if (state.sync?.owner && state.sync.owner !== JSON.stringify([namespace,login.user.id])) {
         throw new Error('Этот дневник связан с другой учётной записью.');
       }
       save(login);
-    });
+      if(!session())throw Error('Браузер не сохранил вход. Разрешите хранение данных сайта.');
+      status('working','Вход выполнен. Подключаем дневник…');
+      });
+    } catch(error) {
+      if(error.status===400)throw Error('Вход отклонён (400). Проверьте почту и пароль.');
+      if(error.status===401)throw Error('Сервис отклонил запрос входа (401).');
+      if(error.name==='SecurityError')throw Error('Браузер ограничил доступ к хранилищу сайта.');
+      if(error.name==='Error'&&!error.stage)throw error;
+      throw Error(explain(error));
+    }
     await run();
   }
   async function signOut() {
@@ -223,5 +255,5 @@ export function createSync(config, db, {onState, onStatus}) {
       status('signed-out','Вы вышли. Дневник сохранён на устройстве.');
     });
   }
-  return {start, schedule, run, signIn, signOut};
+  return {start, schedule, run, signIn, signOut, checkConnection};
 }

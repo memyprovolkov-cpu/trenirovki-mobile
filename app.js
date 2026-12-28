@@ -661,7 +661,7 @@ function showSync(){
  const {email,message,conflicts}=syncStatus;
  let body='<p id="syncMessage" role="status">'+escape(message)+'</p>';
  if(!email){
-  body+='<p>После входа дневник будет сохранён в вашем облачном хранилище.</p><form id="syncLogin"><label>Электронная почта<input type="email" name="email" autocomplete="username" required></label><label>Пароль<input type="password" name="password" autocomplete="current-password" required></label><button class="primary">Войти</button></form>';
+  body+='<p>После входа дневник будет сохранён в вашем облачном хранилище.</p><form id="syncLogin" novalidate><label>Электронная почта<input type="email" name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label><label>Пароль<input type="password" name="password" autocomplete="current-password" required></label><button type="submit" class="primary">Войти</button><div id="loginResult" role="alert"></div></form>';
  }else{
   body+='<p>'+escape(email)+'</p>';
   if(conflicts.length){
@@ -670,7 +670,7 @@ function showSync(){
    body+='<div class="actions">'+button('Синхронизировать сейчас','syncNow')+button('Выйти','syncOut')+'</div>';
   }
  }
- show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+'<p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.1</small></section>');
+ show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+button('Проверить связь','checkConnection')+'<div role="status" id="connectionResult"></div><p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.2</small></section>');
  download($('#localBackup'),JSON.stringify(diaryData(state),null,2),'json');
 }
 function cloudStatus(next){
@@ -691,13 +691,27 @@ document.addEventListener('submit',async ev=>{
  ev.preventDefault();
  const data=new FormData(form);
  const submit=form.querySelector('button');
+ if(submit.disabled)return;
+ const login=form.id==='syncLogin';
+ const result=login?form.querySelector('#loginResult'):$('#syncMessage');
  submit.disabled=true;
  try{
-  if(form.id==='syncLogin')await sync.signIn(data.get('email').trim(),data.get('password'));
+  if(login){
+   const email=data.get('email').trim(),password=data.get('password');
+   if(!email||form.elements.email.validity.typeMismatch)throw Error('Укажите полный адрес электронной почты.');
+   if(!password)throw Error('Введите пароль.');
+   form.querySelector('input:focus')?.blur();
+   submit.textContent='Входим…';
+   result.textContent='Ожидаем ответ сервиса…';
+   await sync.signIn(email,password);
+  }
   else await sync.run(syncStatus.conflicts.map((item,i)=>({...item,side:data.get('choice'+i)})));
  }catch(error){
-  $('#syncMessage').textContent=error.status===400||error.status===401?'Проверьте почту и пароль.':error.message;
- }finally{submit.disabled=false}
+  if(result?.isConnected){
+   result.textContent=error.message;
+   result.scrollIntoView({block:'nearest'});
+  }
+ }finally{submit.disabled=false;if(login)submit.textContent='Войти'}
 });
 document.addEventListener('submit',async ev=>{
  const form=ev.target;
@@ -997,6 +1011,13 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  case 'remove':if(confirm('Удалить упражнение из плана? Записанные результаты сохранятся.'))await editPlan(p=>{const i=p.findIndex(e=>e.id===value);if(i>=0)p.splice(i,1)});return;
  case 'up':case 'down':{const list=planNow().filter(e=>e.day===editDay),i=list.findIndex(e=>e.id===value);await reorder(value,list[i+(act==='up'?-1:1)].id);return}
  case 'syncOpen':showSync();return;
+ case 'checkConnection':{
+  const result=$('#connectionResult');
+  b.disabled=true;
+  result.textContent='Проверяем связь без отправки данных дневника…';
+  try{result.textContent=await sync.checkConnection()}finally{b.disabled=false}
+  return;
+ }
  case 'syncNow':await sync.run();return;
  case 'syncOut':await sync.signOut();return;
 

@@ -408,3 +408,6 @@ main:has(.program-board){max-width:1550px}
 .scope-note{align-self:center}
 .cycle-list .row{padding:14px 0;border-top:1px solid var(--line);font-size:14px}
 .cycle-list .row button{flex-shrink:0}
+#syncLogin .primary{width:100%}
+#loginResult:not(:empty),#connectionResult:not(:empty){border-radius:10px;padding:12px;background:var(--tint);margin:8px 0;color:var(--ink);font-weight:600}
+#syncPanel [data-act=checkConnection]{margin-top:10px}
