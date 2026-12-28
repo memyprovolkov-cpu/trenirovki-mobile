@@ -670,8 +670,15 @@ function showSync(){
    body+='<div class="actions">'+button('Синхронизировать сейчас','syncNow')+button('Выйти','syncOut')+'</div>';
   }
  }
- show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+button('Проверить связь','checkConnection')+'<div role="status" id="connectionResult"></div><p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.4</small></section>');
+ show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+button('Проверить связь','checkConnection')+'<div role="status" id="connectionResult"></div><p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.5</small></section>');
+ reflectSync();
  download($('#localBackup'),JSON.stringify(diaryData(state),null,2),'json');
+}
+function reflectSync(){
+ const control=$('#syncPanel [data-act="syncNow"]');
+ if(!control)return;
+ control.disabled=syncStatus.kind==='working';
+ control.textContent=control.disabled?'Синхронизация…':'Синхронизировать сейчас';
 }
 function cloudStatus(next){
  const previous=syncStatus;
@@ -684,6 +691,7 @@ function cloudStatus(next){
  if(!$('#syncPanel')||!modal.open)return;
  if(previous?.email!==next.email||!sameValue(previous?.conflicts,next.conflicts))showSync();
  else $('#syncMessage').textContent=next.message;
+ reflectSync();
 }
 document.addEventListener('submit',async ev=>{
  const form=ev.target;

@@ -7,7 +7,8 @@ const storageKey = 'trenirovki-sync-session';
 export function createSync(config, db, {onState, onStatus}) {
   const available = !!(config?.url && config?.key);
   const namespace = config?.url ?? '';
-  let timer;
+  let timer,inFlight,dirty=false;
+  let waitingSince=0;
   let conflicts = [];
   let savedChoices = [];
 
@@ -19,7 +20,7 @@ export function createSync(config, db, {onState, onStatus}) {
   };
   const save = value => localStorage.setItem(storageKey,JSON.stringify({...value,url:namespace}));
   const status = (kind,message) => onStatus({kind,message,email:session()?.user?.email,conflicts});
-  const busyMessage='Синхронизация занята. Закройте другие окна «Тренировок» и повторите вход.';
+  const busyMessage='Синхронизация занята. Закройте другие окна «Тренировок» на этом устройстве и повторите действие.';
   async function lock(fn) {
     if (!navigator.locks?.request) throw Error('Обновите браузер и откройте приложение в обычном окне.');
     const controller=new AbortController();
@@ -117,12 +118,31 @@ export function createSync(config, db, {onState, onStatus}) {
 
   function run(choices = []) {
     if (!available || !session()) return Promise.resolve();
-    return lock(async () => {
+    if(inFlight){
+      if(choices.length)return inFlight.then(()=>run(choices));
+      return inFlight;
+    }
+    clearTimeout(timer);
+    savedChoices=[...choices,...savedChoices];
+    // Don't queue more work behind a slow read or another tab.
+    if(!navigator.locks?.request){
+      status('error','Обновите браузер и откройте приложение в обычном окне.');
+      return Promise.resolve();
+    }
+    inFlight=navigator.locks.request('trenirovki-sync',{ifAvailable:true},async held=>{
       const user = session();
-      if (!user) return;
+      if(!user)return;
+      if(!held){
+        waitingSince ||= Date.now();
+        const blocked=Date.now()-waitingSince>15000;
+        status('waiting',blocked?'Закройте другие окна «Тренировок» на этом устройстве. Повторим автоматически.':'Ожидаем другую вкладку. Повторим автоматически.');
+        if(!document.hidden)schedule(blocked?5000:1500);
+        return;
+      }
+      waitingSince=0;
       if (!navigator.onLine) { status('offline','Записи сохраняются на устройстве.'); return; }
       status('working','Синхронизация…');
-      savedChoices = [...choices,...savedChoices];
+
       try {
         const owner = JSON.stringify([namespace,user.user.id]);
         let token = await accessToken(user);
@@ -200,13 +220,21 @@ export function createSync(config, db, {onState, onStatus}) {
       } catch (error) {
         if (session()) status('error',(error.stage||'Обработка дневника')+' · '+explain(error)+' Копия на устройстве.');
       }
-    }).catch(error=>status('error',error.message===busyMessage?busyMessage:explain(error)));
+    }).catch(error=>status('error',explain(error))).finally(()=>{
+      inFlight=null;
+      if(dirty){dirty=false;schedule()}
+    });
+    return inFlight;
   }
 
   function schedule(delay = 650) {
     if (!available || !session()) return;
+    if(inFlight&&delay===0)return;
     clearTimeout(timer);
-    timer = setTimeout(()=>run(),delay);
+    timer=setTimeout(()=>{
+      if(inFlight)dirty=true;
+      else run();
+    },delay);
   }
   function start() {
     if (!available) { status('unavailable','Хранилище пока не подключено.'); return; }
