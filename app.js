@@ -670,7 +670,8 @@ function showSync(){
    body+='<div class="actions">'+button('Синхронизировать сейчас','syncNow')+button('Выйти','syncOut')+'</div>';
   }
  }
- show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+'</section>');
+ show('<section id="syncPanel"><h2>Синхронизация</h2>'+body+'<p><a id="localBackup">Скачать копию с устройства (JSON)</a></p><small>Версия 2.6.1</small></section>');
+ download($('#localBackup'),JSON.stringify(diaryData(state),null,2),'json');
 }
 function cloudStatus(next){
  const previous=syncStatus;

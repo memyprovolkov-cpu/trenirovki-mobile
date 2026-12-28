@@ -21,21 +21,61 @@ export function createSync(config, db, {onState, onStatus}) {
   const status = (kind,message) => onStatus({kind,message,email:session()?.user?.email,conflicts});
   const lock = fn => navigator.locks.request('trenirovki-sync',fn);
 
+  function explain(error) {
+    if (error.name==='QuotaExceededError') return 'Недостаточно места на устройстве. Освободите место, сохранив данные приложения.';
+    if (error.name==='InvalidStateError'||error.name==='TransactionInactiveError') return 'Локальное хранилище недоступно. Закройте приложение и откройте снова.';
+    if (error.network) return error.name==='TimeoutError'||error.name==='AbortError'
+      ? 'Сервер не ответил вовремя. Попробуйте другую сеть.'
+      : 'Нет соединения с облаком. Проверьте Wi-Fi или мобильную сеть.';
+    if (error.status===429) return 'Слишком много запросов (429). Повторите через минуту.';
+    if (error.status===401) return 'Сеанс не принят (401). Войдите снова в тот же аккаунт.';
+    if (error.status===403) return 'Доступ к облаку отклонён (403).';
+    if (error.status===413) return 'Превышен размер запроса (413).';
+    if (error.status) return 'Сервис вернул ошибку '+error.status+'.';
+    if (error.name==='SyntaxError') return 'Сервер вернул неожиданный ответ.';
+    if (error.name==='RevisionError') return 'Дневник изменился во время передачи. Повторите синхронизацию.';
+    return 'Ошибка приложения ('+(['TypeError','RangeError','SecurityError','UnknownError'].includes(error.name)?error.name:'другая')+').';
+  }
+
   async function request(path, options = {}) {
+    const stage = path.startsWith('/auth/') ? 'Вход' : options.body ? 'Отправка' : 'Загрузка';
+    try {
+      return await send(path,options);
+    } catch (error) {
+      // Only retry reads. A timed-out write may already have reached the server.
+      if (!options.method && error.network && navigator.onLine && !document.hidden) {
+        await new Promise(resolve=>setTimeout(resolve,900));
+        try { return await send(path,options); } catch (retry) { error=retry; }
+      }
+      error.stage=stage;
+      throw error;
+    }
+  }
+
+  async function send(path, options) {
     const headers = {apikey:config.key};
     if (options.token) headers.Authorization = 'Bearer ' + options.token;
     if (options.body) headers['Content-Type'] = 'application/json';
     if (options.returnRow) headers.Prefer = 'return=representation';
-    const response = await fetch(config.url + path, {
-      method:options.method, headers, body:options.body && JSON.stringify(options.body),
-      signal:AbortSignal.timeout(12000), cache:'no-store'
-    });
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),25000);
+    const body=options.body && JSON.stringify(options.body);
+    let response,content;
+    try {
+      response=await fetch(config.url+path,{
+        method:options.method,headers,body,signal:controller.signal,cache:'no-store'
+      });
+      if(response.ok && response.status!==204)content=await response.text();
+    } catch (error) {
+      error.network=true;
+      throw error;
+    } finally { clearTimeout(timeout); }
     if (!response.ok) {
       const error = new Error('Сервис вернул ошибку ' + response.status);
       error.status = response.status;
       throw error;
     }
-    return response.status === 204 ? null : response.json();
+    return response.status === 204 ? null : JSON.parse(content);
   }
 
   async function accessToken(user, force = false) {
@@ -136,9 +176,9 @@ export function createSync(config, db, {onState, onStatus}) {
           }
           return;
         }
-        throw new Error('Дневник обновляется на другом устройстве.');
-      } catch {
-        if (session()) status('error','Копия сохранена на устройстве. Синхронизация повторится.');
+        throw new DOMException('','RevisionError');
+      } catch (error) {
+        if (session()) status('error',(error.stage||'Обработка дневника')+' · '+explain(error)+' Копия на устройстве.');
       }
     });
   }
@@ -153,6 +193,7 @@ export function createSync(config, db, {onState, onStatus}) {
     if (!session()) status('signed-out','Войдите на обоих устройствах для синхронизации.');
     schedule(0);
     setInterval(() => { if (!document.hidden) schedule(0); },30000);
+    window.addEventListener('pageshow',event=>{ if(event.persisted)schedule(0); });
     window.addEventListener('online',()=>schedule(0));
     window.addEventListener('offline',()=>{ if (session()) status('offline','Записи сохраняются на устройстве.'); });
     document.addEventListener('visibilitychange',()=>{ if (!document.hidden) schedule(0); });
